@@ -1,6 +1,6 @@
 use mini_rdbms_rs::access::{BufferPoolPageAccessor, HeapAccessMethod};
 use mini_rdbms_rs::buffer::LruBufferManager;
-use mini_rdbms_rs::cli::client::{Client, ReplIo};
+use mini_rdbms_rs::cli::client::{Client, PipelineSqlProcessor, ReplIo};
 use mini_rdbms_rs::cli::executor::AccessMethodExecutor;
 use mini_rdbms_rs::cli::optimizer::RuleBasedOptimizer;
 use mini_rdbms_rs::cli::parser::SubsetSqlParser;
@@ -19,7 +19,8 @@ type TestAccessMethod =
     HeapAccessMethod<BufferPoolPageAccessor<TestBufferManager>, SlottedPageManager>;
 type TestExecutor = AccessMethodExecutor<TestAccessMethod>;
 type TestPlanner = QueryPlanner<RuleBasedOptimizer>;
-type TestClient = Client<SubsetSqlParser, TestPlanner, TestExecutor, ScriptedIo>;
+type TestProcessor = PipelineSqlProcessor<SubsetSqlParser, TestPlanner, TestExecutor>;
+type TestClient = Client<TestProcessor, ScriptedIo>;
 
 #[derive(Default)]
 struct ScriptedIo {

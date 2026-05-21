@@ -1,128 +1,34 @@
-use std::io::{self, BufRead, BufReader, Read, Write};
-
 use crate::cli::client::ClientResult;
 use crate::cli::client::formatter::{
     format_execution_output, format_executor_error, format_parser_error, format_planner_error,
 };
-use crate::cli::executor::{ExecutionOutput, Executor, ExecutorError};
-use crate::cli::parser::{Parser, ParserError};
-use crate::cli::planner::{Planner, PlannerError};
+use crate::cli::client::io::ReplIo;
+use crate::cli::client::processor::{PipelineSqlProcessor, ProcessError, SqlProcessor};
+use crate::cli::executor::Executor;
+use crate::cli::parser::Parser;
+use crate::cli::planner::Planner;
 
 const DEFAULT_PROMPT: &str = "mini-rdbms> ";
 const EXIT_MESSAGE: &str = "bye.";
 
-pub trait ReplIo {
-    fn write_prompt(&mut self, prompt: &str) -> io::Result<()>;
-    fn write_line(&mut self, line: &str) -> io::Result<()>;
-    fn read_line(&mut self) -> io::Result<Option<String>>;
+pub trait RunnableClient {
+    fn run(&mut self) -> ClientResult<()>;
 }
 
-struct StreamReplIo<R, W> {
-    reader: BufReader<R>,
-    writer: W,
-}
-
-impl<R, W> StreamReplIo<R, W>
-where
-    R: Read,
-    W: Write,
-{
-    fn new(reader: R, writer: W) -> Self {
-        Self {
-            reader: BufReader::new(reader),
-            writer,
-        }
-    }
-}
-
-impl<R, W> ReplIo for StreamReplIo<R, W>
-where
-    R: Read,
-    W: Write,
-{
-    fn write_prompt(&mut self, prompt: &str) -> io::Result<()> {
-        self.writer.write_all(prompt.as_bytes())?;
-        self.writer.flush()
-    }
-
-    fn write_line(&mut self, line: &str) -> io::Result<()> {
-        self.writer.write_all(line.as_bytes())?;
-        self.writer.write_all(b"\n")?;
-        self.writer.flush()
-    }
-
-    fn read_line(&mut self) -> io::Result<Option<String>> {
-        let mut line = String::new();
-        let read_size = self.reader.read_line(&mut line)?;
-
-        if read_size == 0 {
-            return Ok(None);
-        }
-
-        if line.ends_with('\n') {
-            line.pop();
-
-            if line.ends_with('\r') {
-                line.pop();
-            }
-        }
-
-        Ok(Some(line))
-    }
-}
-
-pub struct StdioReplIo {
-    inner: StreamReplIo<io::Stdin, io::Stdout>,
-}
-
-impl StdioReplIo {
-    pub fn new() -> Self {
-        Self {
-            inner: StreamReplIo::new(io::stdin(), io::stdout()),
-        }
-    }
-}
-
-impl Default for StdioReplIo {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl ReplIo for StdioReplIo {
-    fn write_prompt(&mut self, prompt: &str) -> io::Result<()> {
-        self.inner.write_prompt(prompt)
-    }
-
-    fn write_line(&mut self, line: &str) -> io::Result<()> {
-        self.inner.write_line(line)
-    }
-
-    fn read_line(&mut self) -> io::Result<Option<String>> {
-        self.inner.read_line()
-    }
-}
-
-pub struct Client<P, L, E, I> {
-    parser: P,
-    planner: L,
-    executor: E,
+pub struct Client<S, I> {
+    processor: S,
     io: I,
     prompt: String,
 }
 
-impl<P, L, E, I> Client<P, L, E, I>
+impl<S, I> Client<S, I>
 where
-    P: Parser,
-    L: Planner,
-    E: Executor,
+    S: SqlProcessor,
     I: ReplIo,
 {
-    pub fn new(parser: P, planner: L, executor: E, io: I) -> Self {
+    pub fn with_processor(processor: S, io: I) -> Self {
         Self {
-            parser,
-            planner,
-            executor,
+            processor,
             io,
             prompt: DEFAULT_PROMPT.to_string(),
         }
@@ -160,15 +66,15 @@ where
                 break;
             }
 
-            match self.evaluate(input) {
+            match self.processor.execute_sql(input) {
                 Ok(output) => self.io.write_line(&format_execution_output(&output))?,
-                Err(EvaluationError::Parser(error)) => {
+                Err(ProcessError::Parser(error)) => {
                     self.io.write_line(&format_parser_error(&error))?
                 }
-                Err(EvaluationError::Planner(error)) => {
+                Err(ProcessError::Planner(error)) => {
                     self.io.write_line(&format_planner_error(&error))?
                 }
-                Err(EvaluationError::Executor(error)) => {
+                Err(ProcessError::Executor(error)) => {
                     self.io.write_line(&format_executor_error(&error))?
                 }
             }
@@ -176,24 +82,28 @@ where
 
         Ok(())
     }
+}
 
-    fn evaluate(&mut self, sql: &str) -> Result<ExecutionOutput, EvaluationError> {
-        let statement = self.parser.parse(sql).map_err(EvaluationError::Parser)?;
-        let plan = self
-            .planner
-            .plan(statement)
-            .map_err(EvaluationError::Planner)?;
-
-        self.executor
-            .execute(plan)
-            .map_err(EvaluationError::Executor)
+impl<P, L, E, I> Client<PipelineSqlProcessor<P, L, E>, I>
+where
+    P: Parser,
+    L: Planner,
+    E: Executor,
+    I: ReplIo,
+{
+    pub fn new(parser: P, planner: L, executor: E, io: I) -> Self {
+        Self::with_processor(PipelineSqlProcessor::new(parser, planner, executor), io)
     }
 }
 
-enum EvaluationError {
-    Parser(ParserError),
-    Planner(PlannerError),
-    Executor(ExecutorError),
+impl<S, I> RunnableClient for Client<S, I>
+where
+    S: SqlProcessor,
+    I: ReplIo,
+{
+    fn run(&mut self) -> ClientResult<()> {
+        Client::run(self)
+    }
 }
 
 fn is_exit_command(input: &str) -> bool {
@@ -204,9 +114,9 @@ fn is_exit_command(input: &str) -> bool {
 mod tests {
     use super::*;
     use crate::access::RecordId;
-    use crate::cli::executor::{ExecutionPlan, ExecutorResult};
-    use crate::cli::planner::Statement;
+    use crate::cli::executor::ExecutionOutput;
     use std::collections::VecDeque;
+    use std::io;
 
     #[derive(Default)]
     struct ScriptedIo {
@@ -239,34 +149,18 @@ mod tests {
         }
     }
 
-    struct ExitParser;
+    struct NoopProcessor;
 
-    impl Parser for ExitParser {
-        fn parse(&self, _sql: &str) -> crate::cli::parser::ParserResult<Statement> {
-            panic!("parse should not be called for exit commands");
-        }
-    }
-
-    struct NoopPlanner;
-
-    impl Planner for NoopPlanner {
-        fn plan(&self, _statement: Statement) -> crate::cli::planner::PlannerResult<ExecutionPlan> {
-            panic!("plan should not be called for exit commands");
-        }
-    }
-
-    struct NoopExecutor;
-
-    impl Executor for NoopExecutor {
-        fn execute(&mut self, _plan: ExecutionPlan) -> ExecutorResult<ExecutionOutput> {
-            panic!("execute should not be called for exit commands");
+    impl SqlProcessor for NoopProcessor {
+        fn execute_sql(&mut self, _sql: &str) -> Result<ExecutionOutput, ProcessError> {
+            panic!("execute_sql should not be called for exit commands");
         }
     }
 
     #[test]
     fn run_stops_on_exit_command() {
         let io = ScriptedIo::new(&[".exit"]);
-        let mut client = Client::new(ExitParser, NoopPlanner, NoopExecutor, io);
+        let mut client = Client::with_processor(NoopProcessor, io);
 
         client.run().expect("client should exit cleanly");
         let io = client.into_io();
