@@ -1,9 +1,10 @@
 use crate::access::RecordId;
 use crate::cli::executor::ExecutionPlan;
-use crate::cli::parser::{
-    DeleteStatement, FilterExpression, InsertStatement, RecordIdLiteral, SelectStatement, Statement,
+use crate::cli::optimizer::{Optimizer, RuleBasedOptimizer};
+use crate::cli::planner::{
+    DeleteStatement, FilterExpression, InsertStatement, LogicalPlan, PlannerError, PlannerResult,
+    RecordIdLiteral, SelectStatement, Statement,
 };
-use crate::cli::planner::{LogicalPlan, Optimizer, PlannerError, PlannerResult};
 use crate::page::SlotId;
 
 pub trait Planner {
@@ -11,7 +12,7 @@ pub trait Planner {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct QueryPlanner<O = crate::cli::planner::RuleBasedOptimizer> {
+pub struct QueryPlanner<O = RuleBasedOptimizer> {
     optimizer: O,
 }
 
@@ -69,11 +70,13 @@ where
 
     fn lower_select(&self, filter: FilterExpression) -> PlannerResult<ExecutionPlan> {
         match filter {
-            FilterExpression::AlwaysFalse => Ok(ExecutionPlan::NoOp),
             FilterExpression::RecordIdEquals(record_id) => {
                 let record_id = to_record_id(record_id)?;
                 Ok(ExecutionPlan::SelectById { record_id })
             }
+            FilterExpression::AlwaysFalse => Err(PlannerError::UnsatisfiableFilter {
+                operation: "SELECT",
+            }),
             other => Err(PlannerError::UnsupportedFilter {
                 message: format!(
                     "SELECT currently supports only RecordIdEquals filter, got {other:?}"
@@ -84,11 +87,13 @@ where
 
     fn lower_delete(&self, filter: FilterExpression) -> PlannerResult<ExecutionPlan> {
         match filter {
-            FilterExpression::AlwaysFalse => Ok(ExecutionPlan::NoOp),
             FilterExpression::RecordIdEquals(record_id) => {
                 let record_id = to_record_id(record_id)?;
                 Ok(ExecutionPlan::DeleteById { record_id })
             }
+            FilterExpression::AlwaysFalse => Err(PlannerError::UnsatisfiableFilter {
+                operation: "DELETE",
+            }),
             other => Err(PlannerError::UnsupportedFilter {
                 message: format!(
                     "DELETE currently supports only RecordIdEquals filter, got {other:?}"
@@ -114,8 +119,6 @@ fn to_record_id(record_id: RecordIdLiteral) -> PlannerResult<RecordId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::parser::{DeleteStatement, FilterExpression, InsertStatement, SelectStatement};
-    use crate::cli::planner::RuleBasedOptimizer;
 
     #[test]
     fn plan_insert_statement() {
@@ -193,19 +196,22 @@ mod tests {
     }
 
     #[test]
-    fn plan_delete_short_circuits_unsatisfiable_filter() {
+    fn plan_delete_rejects_unsatisfiable_filter() {
         let planner = QueryPlanner::new(RuleBasedOptimizer);
 
-        let plan = planner
-            .plan(Statement::Delete(DeleteStatement {
-                filter: FilterExpression::And(vec![
-                    FilterExpression::RecordIdEquals(RecordIdLiteral::new(4, 2)),
-                    FilterExpression::AlwaysFalse,
-                ]),
-            }))
-            .expect("failed to plan delete with always-false filter");
+        let result = planner.plan(Statement::Delete(DeleteStatement {
+            filter: FilterExpression::And(vec![
+                FilterExpression::RecordIdEquals(RecordIdLiteral::new(4, 2)),
+                FilterExpression::AlwaysFalse,
+            ]),
+        }));
 
-        assert_eq!(plan, ExecutionPlan::NoOp);
+        assert_eq!(
+            result,
+            Err(PlannerError::UnsatisfiableFilter {
+                operation: "DELETE"
+            })
+        );
     }
 
     #[test]

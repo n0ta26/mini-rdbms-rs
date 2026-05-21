@@ -1,11 +1,4 @@
-use crate::cli::parser::FilterExpression;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LogicalPlan {
-    Insert { record: Vec<u8> },
-    Select { filter: FilterExpression },
-    Delete { filter: FilterExpression },
-}
+use crate::cli::planner::{FilterExpression, LogicalPlan};
 
 pub trait Optimizer {
     fn optimize(&self, plan: LogicalPlan) -> LogicalPlan;
@@ -75,7 +68,7 @@ fn normalize_and(conditions: Vec<FilterExpression>) -> FilterExpression {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::parser::RecordIdLiteral;
+    use crate::cli::planner::RecordIdLiteral;
 
     #[test]
     fn normalize_and_flattens_nested_conditions() {
