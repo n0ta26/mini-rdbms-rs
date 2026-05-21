@@ -1,0 +1,244 @@
+use crate::access::RecordId;
+use crate::cli::executor::ExecutionPlan;
+use crate::cli::parser::{
+    DeleteStatement, FilterExpression, InsertStatement, RecordIdLiteral, SelectStatement, Statement,
+};
+use crate::cli::planner::{LogicalPlan, Optimizer, PlannerError, PlannerResult};
+use crate::page::SlotId;
+
+pub trait Planner {
+    fn plan(&self, statement: Statement) -> PlannerResult<ExecutionPlan>;
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct QueryPlanner<O = crate::cli::planner::RuleBasedOptimizer> {
+    optimizer: O,
+}
+
+impl<O> QueryPlanner<O> {
+    pub fn new(optimizer: O) -> Self {
+        Self { optimizer }
+    }
+}
+
+impl<O> Planner for QueryPlanner<O>
+where
+    O: Optimizer,
+{
+    fn plan(&self, statement: Statement) -> PlannerResult<ExecutionPlan> {
+        let logical_plan = match statement {
+            Statement::Insert(statement) => self.plan_insert(statement),
+            Statement::Select(statement) => self.plan_select(statement),
+            Statement::Delete(statement) => self.plan_delete(statement),
+        };
+
+        let optimized_plan = self.optimizer.optimize(logical_plan);
+        self.lower_logical_plan(optimized_plan)
+    }
+}
+
+impl<O> QueryPlanner<O>
+where
+    O: Optimizer,
+{
+    fn plan_insert(&self, statement: InsertStatement) -> LogicalPlan {
+        LogicalPlan::Insert {
+            record: statement.record,
+        }
+    }
+
+    fn plan_select(&self, statement: SelectStatement) -> LogicalPlan {
+        LogicalPlan::Select {
+            filter: statement.filter,
+        }
+    }
+
+    fn plan_delete(&self, statement: DeleteStatement) -> LogicalPlan {
+        LogicalPlan::Delete {
+            filter: statement.filter,
+        }
+    }
+
+    fn lower_logical_plan(&self, logical_plan: LogicalPlan) -> PlannerResult<ExecutionPlan> {
+        match logical_plan {
+            LogicalPlan::Insert { record } => Ok(ExecutionPlan::Insert { record }),
+            LogicalPlan::Select { filter } => self.lower_select(filter),
+            LogicalPlan::Delete { filter } => self.lower_delete(filter),
+        }
+    }
+
+    fn lower_select(&self, filter: FilterExpression) -> PlannerResult<ExecutionPlan> {
+        match filter {
+            FilterExpression::AlwaysFalse => Ok(ExecutionPlan::NoOp),
+            FilterExpression::RecordIdEquals(record_id) => {
+                let record_id = to_record_id(record_id)?;
+                Ok(ExecutionPlan::SelectById { record_id })
+            }
+            other => Err(PlannerError::UnsupportedFilter {
+                message: format!(
+                    "SELECT currently supports only RecordIdEquals filter, got {other:?}"
+                ),
+            }),
+        }
+    }
+
+    fn lower_delete(&self, filter: FilterExpression) -> PlannerResult<ExecutionPlan> {
+        match filter {
+            FilterExpression::AlwaysFalse => Ok(ExecutionPlan::NoOp),
+            FilterExpression::RecordIdEquals(record_id) => {
+                let record_id = to_record_id(record_id)?;
+                Ok(ExecutionPlan::DeleteById { record_id })
+            }
+            other => Err(PlannerError::UnsupportedFilter {
+                message: format!(
+                    "DELETE currently supports only RecordIdEquals filter, got {other:?}"
+                ),
+            }),
+        }
+    }
+}
+
+fn to_record_id(record_id: RecordIdLiteral) -> PlannerResult<RecordId> {
+    let slot_id: SlotId =
+        record_id
+            .slot_id
+            .try_into()
+            .map_err(|_| PlannerError::InvalidRecordIdLiteral {
+                page_id: record_id.page_id,
+                slot_id: record_id.slot_id,
+            })?;
+
+    Ok(RecordId::new(record_id.page_id, slot_id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::parser::{DeleteStatement, FilterExpression, InsertStatement, SelectStatement};
+    use crate::cli::planner::RuleBasedOptimizer;
+
+    #[test]
+    fn plan_insert_statement() {
+        let planner = QueryPlanner::new(RuleBasedOptimizer);
+
+        let plan = planner
+            .plan(Statement::Insert(InsertStatement {
+                record: b"hello".to_vec(),
+            }))
+            .expect("failed to plan insert");
+
+        assert_eq!(
+            plan,
+            ExecutionPlan::Insert {
+                record: b"hello".to_vec(),
+            }
+        );
+    }
+
+    #[test]
+    fn plan_select_statement_by_record_id() {
+        let planner = QueryPlanner::new(RuleBasedOptimizer);
+
+        let plan = planner
+            .plan(Statement::Select(SelectStatement {
+                filter: FilterExpression::RecordIdEquals(RecordIdLiteral::new(3, 9)),
+            }))
+            .expect("failed to plan select");
+
+        assert_eq!(
+            plan,
+            ExecutionPlan::SelectById {
+                record_id: RecordId::new(3, 9)
+            }
+        );
+    }
+
+    #[test]
+    fn plan_delete_statement_by_record_id() {
+        let planner = QueryPlanner::new(RuleBasedOptimizer);
+
+        let plan = planner
+            .plan(Statement::Delete(DeleteStatement {
+                filter: FilterExpression::RecordIdEquals(RecordIdLiteral::new(8, 1)),
+            }))
+            .expect("failed to plan delete");
+
+        assert_eq!(
+            plan,
+            ExecutionPlan::DeleteById {
+                record_id: RecordId::new(8, 1)
+            }
+        );
+    }
+
+    #[test]
+    fn plan_select_normalizes_and_condition() {
+        let planner = QueryPlanner::new(RuleBasedOptimizer);
+
+        let plan = planner
+            .plan(Statement::Select(SelectStatement {
+                filter: FilterExpression::And(vec![
+                    FilterExpression::AlwaysTrue,
+                    FilterExpression::RecordIdEquals(RecordIdLiteral::new(4, 2)),
+                ]),
+            }))
+            .expect("failed to plan normalized select");
+
+        assert_eq!(
+            plan,
+            ExecutionPlan::SelectById {
+                record_id: RecordId::new(4, 2)
+            }
+        );
+    }
+
+    #[test]
+    fn plan_delete_short_circuits_unsatisfiable_filter() {
+        let planner = QueryPlanner::new(RuleBasedOptimizer);
+
+        let plan = planner
+            .plan(Statement::Delete(DeleteStatement {
+                filter: FilterExpression::And(vec![
+                    FilterExpression::RecordIdEquals(RecordIdLiteral::new(4, 2)),
+                    FilterExpression::AlwaysFalse,
+                ]),
+            }))
+            .expect("failed to plan delete with always-false filter");
+
+        assert_eq!(plan, ExecutionPlan::NoOp);
+    }
+
+    #[test]
+    fn plan_returns_error_for_unbounded_select() {
+        let planner = QueryPlanner::new(RuleBasedOptimizer);
+
+        let result = planner.plan(Statement::Select(SelectStatement {
+            filter: FilterExpression::AlwaysTrue,
+        }));
+
+        assert!(matches!(
+            result,
+            Err(PlannerError::UnsupportedFilter { .. })
+        ));
+    }
+
+    #[test]
+    fn plan_returns_error_for_invalid_slot_id() {
+        let planner = QueryPlanner::new(RuleBasedOptimizer);
+
+        let result = planner.plan(Statement::Select(SelectStatement {
+            filter: FilterExpression::RecordIdEquals(RecordIdLiteral::new(
+                1,
+                u64::from(u16::MAX) + 1,
+            )),
+        }));
+
+        assert!(matches!(
+            result,
+            Err(PlannerError::InvalidRecordIdLiteral {
+                page_id: 1,
+                slot_id
+            }) if slot_id == u64::from(u16::MAX) + 1
+        ));
+    }
+}
