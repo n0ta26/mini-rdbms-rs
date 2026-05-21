@@ -5,4 +5,5 @@ pub enum ExecutionOutput {
     Inserted { record_id: RecordId },
     Selected { record: Vec<u8> },
     Deleted { affected_rows: usize },
+    NoOp,
 }
