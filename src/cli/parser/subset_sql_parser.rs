@@ -1,0 +1,327 @@
+use crate::cli::parser::lexer::{Lexer, Symbol, Token, TokenKind};
+use crate::cli::parser::{
+    DeleteStatement, FilterExpression, InsertStatement, Parser, ParserError, ParserResult,
+    RecordIdLiteral, SelectStatement, Statement,
+};
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SubsetSqlParser;
+
+impl SubsetSqlParser {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl Parser for SubsetSqlParser {
+    fn parse(&self, sql: &str) -> ParserResult<Statement> {
+        parse_sql(sql)
+    }
+}
+
+pub fn parse_sql(sql: &str) -> ParserResult<Statement> {
+    let tokens = Lexer::tokenize(sql)?;
+    let mut parser = TokenParser::new(tokens);
+    parser.parse_statement()
+}
+
+struct TokenParser {
+    tokens: Vec<Token>,
+    cursor: usize,
+}
+
+impl TokenParser {
+    fn new(tokens: Vec<Token>) -> Self {
+        Self { tokens, cursor: 0 }
+    }
+
+    fn parse_statement(&mut self) -> ParserResult<Statement> {
+        let statement = match self.peek_word() {
+            Some(word) if word.eq_ignore_ascii_case("INSERT") => {
+                self.advance();
+                self.parse_insert()?
+            }
+            Some(word) if word.eq_ignore_ascii_case("SELECT") => {
+                self.advance();
+                self.parse_select()?
+            }
+            Some(word) if word.eq_ignore_ascii_case("DELETE") => {
+                self.advance();
+                self.parse_delete()?
+            }
+            Some(word) => {
+                return Err(ParserError::UnsupportedSyntax {
+                    position: self.current().position,
+                    message: format!("statement '{word}' is not supported"),
+                });
+            }
+            None => return Err(self.missing_argument("statement")),
+        };
+
+        if self.consume_symbol(Symbol::Semicolon) {
+            // optional statement terminator
+        }
+
+        if !self.is_eof() {
+            return Err(ParserError::UnsupportedSyntax {
+                position: self.current().position,
+                message: "trailing tokens are not supported".to_string(),
+            });
+        }
+
+        Ok(statement)
+    }
+
+    fn parse_insert(&mut self) -> ParserResult<Statement> {
+        self.expect_keyword("VALUES")?;
+        self.expect_symbol(Symbol::LeftParen)?;
+        let record = self.expect_record_literal()?;
+        self.expect_symbol(Symbol::RightParen)?;
+
+        Ok(Statement::Insert(InsertStatement { record }))
+    }
+
+    fn parse_select(&mut self) -> ParserResult<Statement> {
+        self.expect_keyword("WHERE")?;
+        let filter = self.parse_record_id_filter()?;
+
+        Ok(Statement::Select(SelectStatement { filter }))
+    }
+
+    fn parse_delete(&mut self) -> ParserResult<Statement> {
+        self.expect_keyword("WHERE")?;
+        let filter = self.parse_record_id_filter()?;
+
+        Ok(Statement::Delete(DeleteStatement { filter }))
+    }
+
+    fn parse_record_id_filter(&mut self) -> ParserResult<FilterExpression> {
+        self.expect_keyword("RECORD_ID")?;
+        self.expect_symbol(Symbol::Equals)?;
+        self.expect_symbol(Symbol::LeftParen)?;
+        let page_id = self.expect_number("page_id")?;
+        self.expect_symbol(Symbol::Comma)?;
+        let slot_id = self.expect_number("slot_id")?;
+        self.expect_symbol(Symbol::RightParen)?;
+
+        Ok(FilterExpression::RecordIdEquals(RecordIdLiteral::new(
+            page_id, slot_id,
+        )))
+    }
+
+    fn expect_record_literal(&mut self) -> ParserResult<Vec<u8>> {
+        match &self.current().kind {
+            TokenKind::StringLiteral(value) => {
+                let value = value.clone();
+                self.advance();
+                Ok(value)
+            }
+            TokenKind::Eof | TokenKind::Symbol(Symbol::RightParen) => {
+                Err(self.missing_argument("record string literal"))
+            }
+            _ => Err(self.unexpected_token("record string literal")),
+        }
+    }
+
+    fn expect_number(&mut self, argument_name: &'static str) -> ParserResult<u64> {
+        match self.current().kind {
+            TokenKind::Number(value) => {
+                self.advance();
+                Ok(value)
+            }
+            TokenKind::Eof
+            | TokenKind::Symbol(Symbol::Semicolon)
+            | TokenKind::Symbol(Symbol::RightParen)
+            | TokenKind::Symbol(Symbol::Comma) => Err(self.missing_argument(argument_name)),
+            _ => Err(self.unexpected_token(argument_name)),
+        }
+    }
+
+    fn expect_keyword(&mut self, expected: &'static str) -> ParserResult<()> {
+        match &self.current().kind {
+            TokenKind::Word(word) if word.eq_ignore_ascii_case(expected) => {
+                self.advance();
+                Ok(())
+            }
+            TokenKind::Eof | TokenKind::Symbol(Symbol::Semicolon) => {
+                Err(self.missing_argument(expected))
+            }
+            _ => Err(self.unexpected_token(expected)),
+        }
+    }
+
+    fn expect_symbol(&mut self, expected: Symbol) -> ParserResult<()> {
+        match self.current().kind {
+            TokenKind::Symbol(symbol) if symbol == expected => {
+                self.advance();
+                Ok(())
+            }
+            TokenKind::Eof => Err(self.missing_argument(expected.as_display_text())),
+            _ => Err(self.unexpected_token(expected.as_display_text())),
+        }
+    }
+
+    fn consume_symbol(&mut self, expected: Symbol) -> bool {
+        match self.current().kind {
+            TokenKind::Symbol(symbol) if symbol == expected => {
+                self.advance();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn peek_word(&self) -> Option<&str> {
+        match &self.current().kind {
+            TokenKind::Word(word) => Some(word),
+            _ => None,
+        }
+    }
+
+    fn missing_argument(&self, expected: &'static str) -> ParserError {
+        ParserError::MissingArgument {
+            position: self.current().position,
+            expected,
+        }
+    }
+
+    fn unexpected_token(&self, expected: &'static str) -> ParserError {
+        ParserError::UnexpectedToken {
+            position: self.current().position,
+            expected,
+            found: self.current().kind.as_display_text(),
+        }
+    }
+
+    fn is_eof(&self) -> bool {
+        matches!(self.current().kind, TokenKind::Eof)
+    }
+
+    fn advance(&mut self) {
+        if self.cursor + 1 < self.tokens.len() {
+            self.cursor += 1;
+        }
+    }
+
+    fn current(&self) -> &Token {
+        &self.tokens[self.cursor]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_insert_statement() {
+        let parsed = parse_sql("INSERT VALUES ('hello');").expect("parse insert");
+
+        assert_eq!(
+            parsed,
+            Statement::Insert(InsertStatement {
+                record: b"hello".to_vec(),
+            })
+        );
+    }
+
+    #[test]
+    fn parse_select_statement_case_insensitive() {
+        let parsed = parse_sql("select where record_id = (3, 9)").expect("parse select");
+
+        assert_eq!(
+            parsed,
+            Statement::Select(SelectStatement {
+                filter: FilterExpression::RecordIdEquals(RecordIdLiteral::new(3, 9)),
+            })
+        );
+    }
+
+    #[test]
+    fn parse_delete_statement_with_spaces_and_semicolon() {
+        let parsed = parse_sql("  DELETE WHERE RECORD_ID = (8, 1) ; ").expect("parse delete");
+
+        assert_eq!(
+            parsed,
+            Statement::Delete(DeleteStatement {
+                filter: FilterExpression::RecordIdEquals(RecordIdLiteral::new(8, 1)),
+            })
+        );
+    }
+
+    #[test]
+    fn parse_insert_with_escaped_quote() {
+        let parsed = parse_sql("INSERT VALUES ('O''Reilly')").expect("parse insert");
+
+        assert_eq!(
+            parsed,
+            Statement::Insert(InsertStatement {
+                record: b"O'Reilly".to_vec(),
+            })
+        );
+    }
+
+    #[test]
+    fn parse_returns_invalid_token_error() {
+        let error = parse_sql("SELECT WHERE RECORD_ID = (1, 2) $").expect_err("should fail");
+
+        assert_eq!(
+            error,
+            ParserError::InvalidToken {
+                position: 32,
+                token: "$".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn parse_returns_missing_argument_error() {
+        let error = parse_sql("DELETE WHERE RECORD_ID = (1, )").expect_err("should fail");
+
+        assert_eq!(
+            error,
+            ParserError::MissingArgument {
+                position: 29,
+                expected: "slot_id",
+            }
+        );
+    }
+
+    #[test]
+    fn parse_returns_unsupported_syntax_error() {
+        let error = parse_sql("UPDATE VALUES ('abc')").expect_err("should fail");
+
+        assert_eq!(
+            error,
+            ParserError::UnsupportedSyntax {
+                position: 0,
+                message: "statement 'UPDATE' is not supported".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn parse_returns_error_for_trailing_tokens() {
+        let error = parse_sql("INSERT VALUES ('abc') trailing").expect_err("should fail");
+
+        assert_eq!(
+            error,
+            ParserError::UnsupportedSyntax {
+                position: 22,
+                message: "trailing tokens are not supported".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn parse_via_parser_trait_object() {
+        let parser: &dyn Parser = &SubsetSqlParser::new();
+        let parsed = parser.parse("INSERT VALUES ('abc')").expect("parse insert");
+
+        assert_eq!(
+            parsed,
+            Statement::Insert(InsertStatement {
+                record: b"abc".to_vec(),
+            })
+        );
+    }
+}
