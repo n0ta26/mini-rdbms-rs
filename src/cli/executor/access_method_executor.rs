@@ -47,7 +47,6 @@ where
                 self.access_method.delete(record_id)?;
                 Ok(ExecutionOutput::Deleted { affected_rows: 1 })
             }
-            ExecutionPlan::NoOp => Ok(ExecutionOutput::NoOp),
         }
     }
 }
@@ -193,17 +192,5 @@ mod tests {
                 AccessError::PageNotFound { page_id: 999 }
             ))
         ));
-    }
-
-    #[test]
-    fn execute_no_op_returns_without_touching_access_method() {
-        let mut executor = AccessMethodExecutor::new(MockAccessMethod::new());
-
-        let result = executor
-            .execute(ExecutionPlan::NoOp)
-            .expect("failed to execute no-op plan");
-
-        assert_eq!(result, ExecutionOutput::NoOp);
-        assert_eq!(executor.access_method().records.len(), 0);
     }
 }
