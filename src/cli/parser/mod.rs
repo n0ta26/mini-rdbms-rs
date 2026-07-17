@@ -6,8 +6,8 @@ mod parser;
 mod subset_sql_parser;
 
 pub use ast::{
-    ColumnDefinitionAst, CreateTableStatement, DeleteStatement, FilterExpression, InsertStatement,
-    LiteralAst, RecordIdLiteral, SelectStatement, Statement,
+    ColumnDefinitionAst, CreateTableStatement, DeleteStatement, FilterExpression,
+    InsertIntoStatement, InsertStatement, LiteralAst, RecordIdLiteral, SelectStatement, Statement,
 };
 pub use error::{ParserError, ParserResult};
 pub use parser::Parser;

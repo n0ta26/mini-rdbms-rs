@@ -30,6 +30,11 @@ where
                 });
             }
             Statement::Insert(statement) => self.plan_insert(statement),
+            Statement::InsertInto(_) => {
+                return Err(PlannerError::UnsupportedStatement {
+                    statement: "INSERT INTO",
+                });
+            }
             Statement::Select(statement) => self.plan_select(statement),
             Statement::Delete(statement) => self.plan_delete(statement),
         };

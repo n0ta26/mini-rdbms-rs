@@ -2,6 +2,7 @@
 pub enum Statement {
     CreateTable(CreateTableStatement),
     Insert(InsertStatement),
+    InsertInto(InsertIntoStatement),
     Select(SelectStatement),
     Delete(DeleteStatement),
 }
@@ -31,6 +32,13 @@ pub enum LiteralAst {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InsertStatement {
     pub record: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InsertIntoStatement {
+    pub table_name: String,
+    pub columns: Vec<String>,
+    pub values: Vec<LiteralAst>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

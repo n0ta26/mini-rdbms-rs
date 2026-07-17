@@ -5,7 +5,8 @@ mod planner;
 mod query_planner;
 
 pub use crate::cli::parser::{
-    DeleteStatement, FilterExpression, InsertStatement, RecordIdLiteral, SelectStatement, Statement,
+    DeleteStatement, FilterExpression, InsertIntoStatement, InsertStatement, RecordIdLiteral,
+    SelectStatement, Statement,
 };
 pub use error::{PlannerError, PlannerResult};
 pub use logical_plan::LogicalPlan;
