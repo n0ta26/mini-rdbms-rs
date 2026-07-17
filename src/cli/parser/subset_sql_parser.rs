@@ -2,7 +2,7 @@ use crate::cli::parser::lexer::{Lexer, Symbol, Token, TokenKind};
 use crate::cli::parser::{
     ColumnDefinitionAst, CreateTableStatement, DeleteStatement, FilterExpression,
     InsertIntoStatement, InsertStatement, LiteralAst, Parser, ParserError, ParserResult,
-    RecordIdLiteral, SelectStatement, Statement,
+    PredicateAst, ProjectionAst, RecordIdLiteral, SelectFromStatement, SelectStatement, Statement,
 };
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -168,10 +168,61 @@ impl TokenParser {
     }
 
     fn parse_select(&mut self) -> ParserResult<Statement> {
-        self.expect_keyword("WHERE")?;
-        let filter = self.parse_record_id_filter()?;
+        if self.consume_keyword("WHERE") {
+            let filter = self.parse_record_id_filter()?;
+            return Ok(Statement::Select(SelectStatement { filter }));
+        }
 
-        Ok(Statement::Select(SelectStatement { filter }))
+        self.parse_select_from()
+    }
+
+    fn parse_select_from(&mut self) -> ParserResult<Statement> {
+        let projections = self.parse_projection_list()?;
+        self.expect_keyword("FROM")?;
+        let table_name = self.expect_identifier("table name")?;
+        let predicate = if self.consume_keyword("WHERE") {
+            Some(self.parse_predicate()?)
+        } else {
+            None
+        };
+
+        Ok(Statement::SelectFrom(SelectFromStatement {
+            table_name,
+            projections,
+            predicate,
+        }))
+    }
+
+    fn parse_projection_list(&mut self) -> ParserResult<Vec<ProjectionAst>> {
+        if self.matches_keyword("FROM") {
+            return Err(self.missing_argument("projection column"));
+        }
+
+        let mut projections = vec![ProjectionAst {
+            column_name: self.expect_identifier("projection column")?,
+        }];
+
+        while self.consume_symbol(Symbol::Comma) {
+            if self.matches_keyword("FROM") {
+                return Err(self.missing_argument("projection column"));
+            }
+            projections.push(ProjectionAst {
+                column_name: self.expect_identifier("projection column")?,
+            });
+        }
+
+        Ok(projections)
+    }
+
+    fn parse_predicate(&mut self) -> ParserResult<PredicateAst> {
+        let column_name = self.expect_identifier("predicate column")?;
+        self.expect_symbol(Symbol::Equals)?;
+        let literal = self.expect_literal("predicate literal")?;
+
+        Ok(PredicateAst {
+            column_name,
+            literal,
+        })
     }
 
     fn parse_delete(&mut self) -> ParserResult<Statement> {
@@ -325,6 +376,10 @@ impl TokenParser {
 
     fn matches_symbol(&self, expected: Symbol) -> bool {
         matches!(self.current().kind, TokenKind::Symbol(symbol) if symbol == expected)
+    }
+
+    fn matches_keyword(&self, expected: &str) -> bool {
+        matches!(&self.current().kind, TokenKind::Word(word) if word.eq_ignore_ascii_case(expected))
     }
 
     fn peek_word(&self) -> Option<&str> {
@@ -702,6 +757,158 @@ mod tests {
                 filter: FilterExpression::RecordIdEquals(RecordIdLiteral::new(3, 9)),
             })
         );
+    }
+
+    #[test]
+    fn parse_select_from_statement_with_predicate() {
+        let parsed = parse_sql("SELECT id, display_name FROM users WHERE display_name = 'Alice';")
+            .expect("parse select from");
+
+        assert_eq!(
+            parsed,
+            Statement::SelectFrom(SelectFromStatement {
+                table_name: "users".to_string(),
+                projections: vec![
+                    ProjectionAst {
+                        column_name: "id".to_string(),
+                    },
+                    ProjectionAst {
+                        column_name: "display_name".to_string(),
+                    },
+                ],
+                predicate: Some(PredicateAst {
+                    column_name: "display_name".to_string(),
+                    literal: LiteralAst::String(b"Alice".to_vec()),
+                }),
+            })
+        );
+    }
+
+    #[test]
+    fn parse_select_from_statement_without_predicate_case_insensitively() {
+        let parsed = parse_sql("select event_id, payload from audit_log")
+            .expect("parse select from without predicate");
+
+        assert_eq!(
+            parsed,
+            Statement::SelectFrom(SelectFromStatement {
+                table_name: "audit_log".to_string(),
+                projections: vec![
+                    ProjectionAst {
+                        column_name: "event_id".to_string(),
+                    },
+                    ProjectionAst {
+                        column_name: "payload".to_string(),
+                    },
+                ],
+                predicate: None,
+            })
+        );
+    }
+
+    #[test]
+    fn parse_select_from_rejects_empty_projection_list() {
+        let error = parse_sql("SELECT FROM users").expect_err("should fail");
+
+        assert!(matches!(
+            error,
+            ParserError::MissingArgument {
+                expected: "projection column",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn parse_select_from_rejects_trailing_projection_comma() {
+        let error = parse_sql("SELECT id, FROM users").expect_err("should fail");
+
+        assert!(matches!(
+            error,
+            ParserError::MissingArgument {
+                expected: "projection column",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn parse_select_from_rejects_missing_from_clause() {
+        let error = parse_sql("SELECT id users").expect_err("should fail");
+
+        assert!(matches!(
+            error,
+            ParserError::UnexpectedToken {
+                expected: "FROM",
+                found,
+                ..
+            } if found == "users"
+        ));
+    }
+
+    #[test]
+    fn parse_select_from_rejects_missing_table_name() {
+        let error = parse_sql("SELECT id FROM").expect_err("should fail");
+
+        assert!(matches!(
+            error,
+            ParserError::MissingArgument {
+                expected: "table name",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn parse_select_from_rejects_missing_predicate_column() {
+        let error = parse_sql("SELECT id FROM users WHERE").expect_err("should fail");
+
+        assert!(matches!(
+            error,
+            ParserError::MissingArgument {
+                expected: "predicate column",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn parse_select_from_rejects_missing_predicate_equals() {
+        let error = parse_sql("SELECT id FROM users WHERE id 1").expect_err("should fail");
+
+        assert!(matches!(
+            error,
+            ParserError::UnexpectedToken {
+                expected: "=",
+                found,
+                ..
+            } if found == "1"
+        ));
+    }
+
+    #[test]
+    fn parse_select_from_rejects_missing_predicate_literal() {
+        let error = parse_sql("SELECT id FROM users WHERE id =").expect_err("should fail");
+
+        assert!(matches!(
+            error,
+            ParserError::MissingArgument {
+                expected: "predicate literal",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn parse_select_from_rejects_compound_predicate() {
+        let error = parse_sql("SELECT id FROM users WHERE id = 1 AND active = TRUE")
+            .expect_err("should fail");
+
+        assert!(matches!(
+            error,
+            ParserError::UnsupportedSyntax { message, .. }
+                if message == "trailing tokens are not supported"
+        ));
     }
 
     #[test]

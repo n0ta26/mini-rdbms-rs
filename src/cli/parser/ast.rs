@@ -4,6 +4,7 @@ pub enum Statement {
     Insert(InsertStatement),
     InsertInto(InsertIntoStatement),
     Select(SelectStatement),
+    SelectFrom(SelectFromStatement),
     Delete(DeleteStatement),
 }
 
@@ -44,6 +45,24 @@ pub struct InsertIntoStatement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectStatement {
     pub filter: FilterExpression,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelectFromStatement {
+    pub table_name: String,
+    pub projections: Vec<ProjectionAst>,
+    pub predicate: Option<PredicateAst>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectionAst {
+    pub column_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PredicateAst {
+    pub column_name: String,
+    pub literal: LiteralAst,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
