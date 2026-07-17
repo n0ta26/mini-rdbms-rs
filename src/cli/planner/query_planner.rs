@@ -24,6 +24,11 @@ where
 {
     fn plan(&self, statement: Statement) -> PlannerResult<ExecutionPlan> {
         let logical_plan = match statement {
+            Statement::CreateTable(_) => {
+                return Err(PlannerError::UnsupportedStatement {
+                    statement: "CREATE TABLE",
+                });
+            }
             Statement::Insert(statement) => self.plan_insert(statement),
             Statement::Select(statement) => self.plan_select(statement),
             Statement::Delete(statement) => self.plan_delete(statement),
