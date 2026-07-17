@@ -42,6 +42,11 @@ where
                 });
             }
             Statement::Delete(statement) => self.plan_delete(statement),
+            Statement::DeleteFrom(_) => {
+                return Err(PlannerError::UnsupportedStatement {
+                    statement: "DELETE FROM",
+                });
+            }
         };
 
         let optimized_plan = self.optimizer.optimize(logical_plan);

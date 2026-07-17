@@ -1,8 +1,9 @@
 use crate::cli::parser::lexer::{Lexer, Symbol, Token, TokenKind};
 use crate::cli::parser::{
-    ColumnDefinitionAst, CreateTableStatement, DeleteStatement, FilterExpression,
-    InsertIntoStatement, InsertStatement, LiteralAst, Parser, ParserError, ParserResult,
-    PredicateAst, ProjectionAst, RecordIdLiteral, SelectFromStatement, SelectStatement, Statement,
+    ColumnDefinitionAst, CreateTableStatement, DeleteFromStatement, DeleteStatement,
+    FilterExpression, InsertIntoStatement, InsertStatement, LiteralAst, Parser, ParserError,
+    ParserResult, PredicateAst, ProjectionAst, RecordIdLiteral, SelectFromStatement,
+    SelectStatement, Statement,
 };
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -226,10 +227,25 @@ impl TokenParser {
     }
 
     fn parse_delete(&mut self) -> ParserResult<Statement> {
+        if self.consume_keyword("FROM") {
+            return self.parse_delete_from();
+        }
+
         self.expect_keyword("WHERE")?;
         let filter = self.parse_record_id_filter()?;
 
         Ok(Statement::Delete(DeleteStatement { filter }))
+    }
+
+    fn parse_delete_from(&mut self) -> ParserResult<Statement> {
+        let table_name = self.expect_identifier("table name")?;
+        self.expect_keyword("WHERE")?;
+        let predicate = self.parse_predicate()?;
+
+        Ok(Statement::DeleteFrom(DeleteFromStatement {
+            table_name,
+            predicate,
+        }))
     }
 
     fn parse_record_id_filter(&mut self) -> ParserResult<FilterExpression> {
