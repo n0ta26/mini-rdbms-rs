@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::catalog::{CatalogError, CatalogResult};
+use crate::catalog::{CatalogError, CatalogResult, ColumnType};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TableId(u64);
@@ -25,7 +25,7 @@ impl From<u64> for TableId {
 pub struct ColumnSchema {
     column_id: u64,
     name: String,
-    data_type: String,
+    data_type: ColumnType,
     nullable: bool,
     default_expr: Option<String>,
 }
@@ -34,14 +34,14 @@ impl ColumnSchema {
     pub fn new(
         column_id: u64,
         name: impl Into<String>,
-        data_type: impl Into<String>,
+        data_type: ColumnType,
         nullable: bool,
         default_expr: Option<String>,
     ) -> Self {
         Self {
             column_id,
             name: name.into(),
-            data_type: data_type.into(),
+            data_type,
             nullable,
             default_expr,
         }
@@ -55,8 +55,8 @@ impl ColumnSchema {
         &self.name
     }
 
-    pub fn data_type(&self) -> &str {
-        &self.data_type
+    pub const fn data_type(&self) -> ColumnType {
+        self.data_type
     }
 
     pub const fn nullable(&self) -> bool {
@@ -187,7 +187,7 @@ mod tests {
     use super::*;
 
     fn column(column_id: u64, name: &str) -> ColumnSchema {
-        ColumnSchema::new(column_id, name, "INT64", false, None)
+        ColumnSchema::new(column_id, name, ColumnType::Int64, false, None)
     }
 
     fn table(table_id: u64, table_name: &str) -> TableSchema {
@@ -199,14 +199,14 @@ mod tests {
         let column = ColumnSchema::new(
             1,
             "display_name",
-            "TEXT",
+            ColumnType::Text,
             true,
             Some("'anonymous'".to_owned()),
         );
 
         assert_eq!(column.column_id(), 1);
         assert_eq!(column.name(), "display_name");
-        assert_eq!(column.data_type(), "TEXT");
+        assert_eq!(column.data_type(), ColumnType::Text);
         assert!(column.nullable());
         assert_eq!(column.default_expr(), Some("'anonymous'"));
     }
