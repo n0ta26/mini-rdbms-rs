@@ -24,6 +24,11 @@ where
 {
     fn plan(&self, statement: Statement) -> PlannerResult<ExecutionPlan> {
         let logical_plan = match statement {
+            Statement::CreateTable(_) => {
+                return Err(PlannerError::UnsupportedStatement {
+                    statement: "CREATE TABLE",
+                });
+            }
             Statement::Insert(statement) => self.plan_insert(statement),
             Statement::Select(statement) => self.plan_select(statement),
             Statement::Delete(statement) => self.plan_delete(statement),
@@ -115,6 +120,24 @@ fn to_record_id(record_id: RecordIdLiteral) -> PlannerResult<RecordId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::parser::CreateTableStatement;
+
+    #[test]
+    fn plan_returns_error_for_create_table_statement() {
+        let planner = QueryPlanner::new(RuleBasedOptimizer);
+
+        let result = planner.plan(Statement::CreateTable(CreateTableStatement {
+            table_name: "users".to_string(),
+            columns: vec![],
+        }));
+
+        assert_eq!(
+            result,
+            Err(PlannerError::UnsupportedStatement {
+                statement: "CREATE TABLE",
+            })
+        );
+    }
 
     #[test]
     fn plan_insert_statement() {

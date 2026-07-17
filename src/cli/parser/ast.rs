@@ -1,8 +1,31 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Statement {
+    CreateTable(CreateTableStatement),
     Insert(InsertStatement),
     Select(SelectStatement),
     Delete(DeleteStatement),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateTableStatement {
+    pub table_name: String,
+    pub columns: Vec<ColumnDefinitionAst>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnDefinitionAst {
+    pub name: String,
+    pub type_name: String,
+    pub nullable: bool,
+    pub default_literal: Option<LiteralAst>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiteralAst {
+    Number(u64),
+    String(Vec<u8>),
+    Boolean(bool),
+    Null,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

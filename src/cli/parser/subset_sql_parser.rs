@@ -1,7 +1,7 @@
 use crate::cli::parser::lexer::{Lexer, Symbol, Token, TokenKind};
 use crate::cli::parser::{
-    DeleteStatement, FilterExpression, InsertStatement, Parser, ParserError, ParserResult,
-    RecordIdLiteral, SelectStatement, Statement,
+    ColumnDefinitionAst, CreateTableStatement, DeleteStatement, FilterExpression, InsertStatement,
+    LiteralAst, Parser, ParserError, ParserResult, RecordIdLiteral, SelectStatement, Statement,
 };
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -37,6 +37,10 @@ impl TokenParser {
 
     fn parse_statement(&mut self) -> ParserResult<Statement> {
         let statement = match self.peek_word() {
+            Some(word) if word.eq_ignore_ascii_case("CREATE") => {
+                self.advance();
+                self.parse_create_table()?
+            }
             Some(word) if word.eq_ignore_ascii_case("INSERT") => {
                 self.advance();
                 self.parse_insert()?
@@ -70,6 +74,61 @@ impl TokenParser {
         }
 
         Ok(statement)
+    }
+
+    fn parse_create_table(&mut self) -> ParserResult<Statement> {
+        self.expect_keyword("TABLE")?;
+        let table_name = self.expect_identifier("table name")?;
+        self.expect_symbol(Symbol::LeftParen)?;
+
+        if self.matches_symbol(Symbol::RightParen) {
+            return Err(self.missing_argument("column definition"));
+        }
+
+        let mut columns = Vec::new();
+        loop {
+            columns.push(self.parse_column_definition()?);
+
+            if self.consume_symbol(Symbol::Comma) {
+                if self.matches_symbol(Symbol::RightParen) || self.is_eof() {
+                    return Err(self.missing_argument("column definition"));
+                }
+                continue;
+            }
+
+            self.expect_symbol(Symbol::RightParen)?;
+            break;
+        }
+
+        Ok(Statement::CreateTable(CreateTableStatement {
+            table_name,
+            columns,
+        }))
+    }
+
+    fn parse_column_definition(&mut self) -> ParserResult<ColumnDefinitionAst> {
+        let name = self.expect_identifier("column name")?;
+        let type_name = self.expect_identifier("column type")?;
+
+        let nullable = if self.consume_keyword("NOT") {
+            self.expect_keyword("NULL")?;
+            false
+        } else {
+            true
+        };
+
+        let default_literal = if self.consume_keyword("DEFAULT") {
+            Some(self.expect_literal("default literal")?)
+        } else {
+            None
+        };
+
+        Ok(ColumnDefinitionAst {
+            name,
+            type_name,
+            nullable,
+            default_literal,
+        })
     }
 
     fn parse_insert(&mut self) -> ParserResult<Statement> {
@@ -137,6 +196,42 @@ impl TokenParser {
         }
     }
 
+    fn expect_identifier(&mut self, argument_name: &'static str) -> ParserResult<String> {
+        match &self.current().kind {
+            TokenKind::Word(identifier) => {
+                let identifier = identifier.clone();
+                self.advance();
+                Ok(identifier)
+            }
+            TokenKind::Eof
+            | TokenKind::Symbol(Symbol::Semicolon)
+            | TokenKind::Symbol(Symbol::LeftParen)
+            | TokenKind::Symbol(Symbol::RightParen)
+            | TokenKind::Symbol(Symbol::Comma) => Err(self.missing_argument(argument_name)),
+            _ => Err(self.unexpected_token(argument_name)),
+        }
+    }
+
+    fn expect_literal(&mut self, argument_name: &'static str) -> ParserResult<LiteralAst> {
+        let literal = match &self.current().kind {
+            TokenKind::Number(value) => LiteralAst::Number(*value),
+            TokenKind::StringLiteral(value) => LiteralAst::String(value.clone()),
+            TokenKind::Word(word) if word.eq_ignore_ascii_case("TRUE") => LiteralAst::Boolean(true),
+            TokenKind::Word(word) if word.eq_ignore_ascii_case("FALSE") => {
+                LiteralAst::Boolean(false)
+            }
+            TokenKind::Word(word) if word.eq_ignore_ascii_case("NULL") => LiteralAst::Null,
+            TokenKind::Eof
+            | TokenKind::Symbol(Symbol::Semicolon)
+            | TokenKind::Symbol(Symbol::RightParen)
+            | TokenKind::Symbol(Symbol::Comma) => return Err(self.missing_argument(argument_name)),
+            _ => return Err(self.unexpected_token(argument_name)),
+        };
+
+        self.advance();
+        Ok(literal)
+    }
+
     fn expect_keyword(&mut self, expected: &'static str) -> ParserResult<()> {
         match &self.current().kind {
             TokenKind::Word(word) if word.eq_ignore_ascii_case(expected) => {
@@ -169,6 +264,20 @@ impl TokenParser {
             }
             _ => false,
         }
+    }
+
+    fn consume_keyword(&mut self, expected: &str) -> bool {
+        match &self.current().kind {
+            TokenKind::Word(word) if word.eq_ignore_ascii_case(expected) => {
+                self.advance();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn matches_symbol(&self, expected: Symbol) -> bool {
+        matches!(self.current().kind, TokenKind::Symbol(symbol) if symbol == expected)
     }
 
     fn peek_word(&self) -> Option<&str> {
@@ -211,6 +320,177 @@ impl TokenParser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_create_table_statement() {
+        let parsed = parse_sql(
+            "CREATE TABLE users (\
+                id INT64 NOT NULL, \
+                display_name TEXT DEFAULT 'guest', \
+                active BOOL NOT NULL DEFAULT true, \
+                retry_count INT64 DEFAULT 3, \
+                note TEXT DEFAULT NULL\
+            );",
+        )
+        .expect("parse create table");
+
+        assert_eq!(
+            parsed,
+            Statement::CreateTable(CreateTableStatement {
+                table_name: "users".to_string(),
+                columns: vec![
+                    ColumnDefinitionAst {
+                        name: "id".to_string(),
+                        type_name: "INT64".to_string(),
+                        nullable: false,
+                        default_literal: None,
+                    },
+                    ColumnDefinitionAst {
+                        name: "display_name".to_string(),
+                        type_name: "TEXT".to_string(),
+                        nullable: true,
+                        default_literal: Some(LiteralAst::String(b"guest".to_vec())),
+                    },
+                    ColumnDefinitionAst {
+                        name: "active".to_string(),
+                        type_name: "BOOL".to_string(),
+                        nullable: false,
+                        default_literal: Some(LiteralAst::Boolean(true)),
+                    },
+                    ColumnDefinitionAst {
+                        name: "retry_count".to_string(),
+                        type_name: "INT64".to_string(),
+                        nullable: true,
+                        default_literal: Some(LiteralAst::Number(3)),
+                    },
+                    ColumnDefinitionAst {
+                        name: "note".to_string(),
+                        type_name: "TEXT".to_string(),
+                        nullable: true,
+                        default_literal: Some(LiteralAst::Null),
+                    },
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn parse_create_table_statement_case_insensitive() {
+        let parsed = parse_sql("create table events (enabled bool not null default FALSE)")
+            .expect("parse create table");
+
+        assert_eq!(
+            parsed,
+            Statement::CreateTable(CreateTableStatement {
+                table_name: "events".to_string(),
+                columns: vec![ColumnDefinitionAst {
+                    name: "enabled".to_string(),
+                    type_name: "bool".to_string(),
+                    nullable: false,
+                    default_literal: Some(LiteralAst::Boolean(false)),
+                }],
+            })
+        );
+    }
+
+    #[test]
+    fn parse_create_table_defers_semantic_validation() {
+        let parsed = parse_sql("CREATE TABLE samples (value CUSTOM, value CUSTOM)")
+            .expect("syntax should be valid");
+
+        let Statement::CreateTable(statement) = parsed else {
+            panic!("expected create table statement");
+        };
+        assert_eq!(statement.columns.len(), 2);
+        assert!(
+            statement
+                .columns
+                .iter()
+                .all(|column| column.type_name == "CUSTOM")
+        );
+    }
+
+    #[test]
+    fn parse_create_table_rejects_empty_column_list() {
+        let error = parse_sql("CREATE TABLE users ()").expect_err("should fail");
+
+        assert_eq!(
+            error,
+            ParserError::MissingArgument {
+                position: 20,
+                expected: "column definition",
+            }
+        );
+    }
+
+    #[test]
+    fn parse_create_table_rejects_trailing_comma() {
+        let error = parse_sql("CREATE TABLE users (id INT64,)").expect_err("should fail");
+
+        assert_eq!(
+            error,
+            ParserError::MissingArgument {
+                position: 29,
+                expected: "column definition",
+            }
+        );
+    }
+
+    #[test]
+    fn parse_create_table_rejects_missing_column_type() {
+        let error = parse_sql("CREATE TABLE users (id)").expect_err("should fail");
+
+        assert_eq!(
+            error,
+            ParserError::MissingArgument {
+                position: 22,
+                expected: "column type",
+            }
+        );
+    }
+
+    #[test]
+    fn parse_create_table_rejects_incomplete_not_null_constraint() {
+        let error =
+            parse_sql("CREATE TABLE users (id INT64 NOT DEFAULT 1)").expect_err("should fail");
+
+        assert!(matches!(
+            error,
+            ParserError::UnexpectedToken {
+                expected: "NULL",
+                found,
+                ..
+            } if found == "DEFAULT"
+        ));
+    }
+
+    #[test]
+    fn parse_create_table_rejects_missing_default_literal() {
+        let error = parse_sql("CREATE TABLE users (id INT64 DEFAULT)").expect_err("should fail");
+
+        assert!(matches!(
+            error,
+            ParserError::MissingArgument {
+                expected: "default literal",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn parse_create_table_rejects_non_literal_default() {
+        let error = parse_sql("CREATE TABLE users (created_at TEXT DEFAULT current_time)")
+            .expect_err("should fail");
+
+        assert!(matches!(
+            error,
+            ParserError::UnexpectedToken {
+                expected: "default literal",
+                found,
+                ..
+            } if found == "current_time"
+        ));
+    }
 
     #[test]
     fn parse_insert_statement() {
