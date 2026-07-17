@@ -136,8 +136,8 @@ fn to_record_id(record_id: RecordIdLiteral) -> PlannerResult<RecordId> {
 mod tests {
     use super::*;
     use crate::cli::parser::{
-        CreateTableStatement, InsertIntoStatement, LiteralAst, PredicateAst, ProjectionAst,
-        SelectFromStatement,
+        CreateTableStatement, DeleteFromStatement, InsertIntoStatement, LiteralAst, PredicateAst,
+        ProjectionAst, SelectFromStatement,
     };
 
     #[test]
@@ -249,6 +249,26 @@ mod tests {
             ExecutionPlan::DeleteById {
                 record_id: RecordId::new(8, 1)
             }
+        );
+    }
+
+    #[test]
+    fn plan_returns_error_for_delete_from_statement() {
+        let planner = QueryPlanner::new(RuleBasedOptimizer);
+
+        let result = planner.plan(Statement::DeleteFrom(DeleteFromStatement {
+            table_name: "users".to_string(),
+            predicate: PredicateAst {
+                column_name: "id".to_string(),
+                literal: LiteralAst::Number(1),
+            },
+        }));
+
+        assert_eq!(
+            result,
+            Err(PlannerError::UnsupportedStatement {
+                statement: "DELETE FROM",
+            })
         );
     }
 

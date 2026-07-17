@@ -928,6 +928,78 @@ mod tests {
     }
 
     #[test]
+    fn parse_delete_from_statement() {
+        let parsed = parse_sql("DELETE FROM users WHERE display_name = 'Alice';")
+            .expect("parse delete from");
+
+        assert_eq!(
+            parsed,
+            Statement::DeleteFrom(DeleteFromStatement {
+                table_name: "users".to_string(),
+                predicate: PredicateAst {
+                    column_name: "display_name".to_string(),
+                    literal: LiteralAst::String(b"Alice".to_vec()),
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn parse_delete_from_statement_case_insensitively() {
+        let parsed = parse_sql("delete from audit_log where archived = true")
+            .expect("parse delete from case insensitively");
+
+        assert_eq!(
+            parsed,
+            Statement::DeleteFrom(DeleteFromStatement {
+                table_name: "audit_log".to_string(),
+                predicate: PredicateAst {
+                    column_name: "archived".to_string(),
+                    literal: LiteralAst::Boolean(true),
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn parse_delete_from_rejects_missing_where_clause() {
+        let error = parse_sql("DELETE FROM users").expect_err("should fail");
+
+        assert!(matches!(
+            error,
+            ParserError::MissingArgument {
+                expected: "WHERE",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn parse_delete_from_rejects_missing_predicate_literal() {
+        let error = parse_sql("DELETE FROM users WHERE id =").expect_err("should fail");
+
+        assert!(matches!(
+            error,
+            ParserError::MissingArgument {
+                expected: "predicate literal",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn parse_delete_from_rejects_compound_predicate() {
+        let error =
+            parse_sql("DELETE FROM users WHERE id = 1 AND active = TRUE").expect_err("should fail");
+
+        assert!(matches!(
+            error,
+            ParserError::UnsupportedSyntax { message, .. }
+                if message == "trailing tokens are not supported"
+        ));
+    }
+
+    #[test]
     fn parse_delete_statement_with_spaces_and_semicolon() {
         let parsed = parse_sql("  DELETE WHERE RECORD_ID = (8, 1) ; ").expect("parse delete");
 
