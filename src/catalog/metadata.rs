@@ -181,3 +181,115 @@ impl Catalog {
             .find(|table| table.table_id() == table_id)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn column(column_id: u64, name: &str) -> ColumnSchema {
+        ColumnSchema::new(column_id, name, "INT64", false, None)
+    }
+
+    fn table(table_id: u64, table_name: &str) -> TableSchema {
+        TableSchema::new(table_id, table_name, vec![column(1, "id")]).unwrap()
+    }
+
+    #[test]
+    fn creates_column_schema() {
+        let column = ColumnSchema::new(
+            1,
+            "display_name",
+            "TEXT",
+            true,
+            Some("'anonymous'".to_owned()),
+        );
+
+        assert_eq!(column.column_id(), 1);
+        assert_eq!(column.name(), "display_name");
+        assert_eq!(column.data_type(), "TEXT");
+        assert!(column.nullable());
+        assert_eq!(column.default_expr(), Some("'anonymous'"));
+    }
+
+    #[test]
+    fn creates_table_schema_with_columns() {
+        let schema = TableSchema::new(
+            TableId::new(10),
+            "users",
+            vec![column(1, "id"), column(2, "name")],
+        )
+        .unwrap();
+
+        assert_eq!(schema.table_id(), TableId::new(10));
+        assert_eq!(schema.table_id().value(), 10);
+        assert_eq!(schema.table_name(), "users");
+        assert_eq!(schema.columns().len(), 2);
+        assert_eq!(schema.column_by_name("name").unwrap().column_id(), 2);
+        assert_eq!(schema.column_by_id(1).unwrap().name(), "id");
+        assert!(schema.column_by_name("unknown").is_none());
+        assert!(schema.column_by_id(99).is_none());
+    }
+
+    #[test]
+    fn rejects_table_without_columns() {
+        let result = TableSchema::new(1, "users", vec![]);
+
+        assert_eq!(
+            result,
+            Err(CatalogError::EmptyColumns {
+                table_name: "users".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_column_names_in_same_table() {
+        let result = TableSchema::new(1, "users", vec![column(1, "email"), column(2, "email")]);
+
+        assert_eq!(
+            result,
+            Err(CatalogError::DuplicateColumnName {
+                table_name: "users".to_owned(),
+                column_name: "email".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn allows_same_column_name_in_different_tables() {
+        let users = table(1, "users");
+        let orders = table(2, "orders");
+
+        let catalog = Catalog::from_tables([users, orders]).unwrap();
+
+        assert_eq!(catalog.tables().len(), 2);
+        assert_eq!(
+            catalog.table_by_id(TableId::new(2)).unwrap().table_name(),
+            "orders"
+        );
+        assert_eq!(
+            catalog.table_by_name("users").unwrap().table_id().value(),
+            1
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_table_names() {
+        let mut catalog = Catalog::new();
+        catalog.register_table(table(1, "users")).unwrap();
+
+        let result = catalog.register_table(table(2, "users"));
+
+        assert_eq!(
+            result,
+            Err(CatalogError::DuplicateTableName {
+                table_name: "users".to_owned(),
+            })
+        );
+        assert_eq!(catalog.tables().len(), 1);
+        assert_eq!(
+            catalog.table_by_name("users").unwrap().table_id().value(),
+            1
+        );
+    }
+}
