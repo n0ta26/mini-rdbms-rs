@@ -36,6 +36,11 @@ where
                 });
             }
             Statement::Select(statement) => self.plan_select(statement),
+            Statement::SelectFrom(_) => {
+                return Err(PlannerError::UnsupportedStatement {
+                    statement: "SELECT FROM",
+                });
+            }
             Statement::Delete(statement) => self.plan_delete(statement),
         };
 

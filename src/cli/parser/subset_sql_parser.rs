@@ -2,7 +2,7 @@ use crate::cli::parser::lexer::{Lexer, Symbol, Token, TokenKind};
 use crate::cli::parser::{
     ColumnDefinitionAst, CreateTableStatement, DeleteStatement, FilterExpression,
     InsertIntoStatement, InsertStatement, LiteralAst, Parser, ParserError, ParserResult,
-    RecordIdLiteral, SelectStatement, Statement,
+    PredicateAst, ProjectionAst, RecordIdLiteral, SelectFromStatement, SelectStatement, Statement,
 };
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -168,10 +168,61 @@ impl TokenParser {
     }
 
     fn parse_select(&mut self) -> ParserResult<Statement> {
-        self.expect_keyword("WHERE")?;
-        let filter = self.parse_record_id_filter()?;
+        if self.consume_keyword("WHERE") {
+            let filter = self.parse_record_id_filter()?;
+            return Ok(Statement::Select(SelectStatement { filter }));
+        }
 
-        Ok(Statement::Select(SelectStatement { filter }))
+        self.parse_select_from()
+    }
+
+    fn parse_select_from(&mut self) -> ParserResult<Statement> {
+        let projections = self.parse_projection_list()?;
+        self.expect_keyword("FROM")?;
+        let table_name = self.expect_identifier("table name")?;
+        let predicate = if self.consume_keyword("WHERE") {
+            Some(self.parse_predicate()?)
+        } else {
+            None
+        };
+
+        Ok(Statement::SelectFrom(SelectFromStatement {
+            table_name,
+            projections,
+            predicate,
+        }))
+    }
+
+    fn parse_projection_list(&mut self) -> ParserResult<Vec<ProjectionAst>> {
+        if self.matches_keyword("FROM") {
+            return Err(self.missing_argument("projection column"));
+        }
+
+        let mut projections = vec![ProjectionAst {
+            column_name: self.expect_identifier("projection column")?,
+        }];
+
+        while self.consume_symbol(Symbol::Comma) {
+            if self.matches_keyword("FROM") {
+                return Err(self.missing_argument("projection column"));
+            }
+            projections.push(ProjectionAst {
+                column_name: self.expect_identifier("projection column")?,
+            });
+        }
+
+        Ok(projections)
+    }
+
+    fn parse_predicate(&mut self) -> ParserResult<PredicateAst> {
+        let column_name = self.expect_identifier("predicate column")?;
+        self.expect_symbol(Symbol::Equals)?;
+        let literal = self.expect_literal("predicate literal")?;
+
+        Ok(PredicateAst {
+            column_name,
+            literal,
+        })
     }
 
     fn parse_delete(&mut self) -> ParserResult<Statement> {
@@ -325,6 +376,10 @@ impl TokenParser {
 
     fn matches_symbol(&self, expected: Symbol) -> bool {
         matches!(self.current().kind, TokenKind::Symbol(symbol) if symbol == expected)
+    }
+
+    fn matches_keyword(&self, expected: &str) -> bool {
+        matches!(&self.current().kind, TokenKind::Word(word) if word.eq_ignore_ascii_case(expected))
     }
 
     fn peek_word(&self) -> Option<&str> {
