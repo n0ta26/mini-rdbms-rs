@@ -125,7 +125,7 @@ fn to_record_id(record_id: RecordIdLiteral) -> PlannerResult<RecordId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::parser::CreateTableStatement;
+    use crate::cli::parser::{CreateTableStatement, InsertIntoStatement, LiteralAst};
 
     #[test]
     fn plan_returns_error_for_create_table_statement() {
@@ -159,6 +159,24 @@ mod tests {
             ExecutionPlan::Insert {
                 record: b"hello".to_vec(),
             }
+        );
+    }
+
+    #[test]
+    fn plan_returns_error_for_insert_into_statement() {
+        let planner = QueryPlanner::new(RuleBasedOptimizer);
+
+        let result = planner.plan(Statement::InsertInto(InsertIntoStatement {
+            table_name: "users".to_string(),
+            columns: vec!["id".to_string()],
+            values: vec![LiteralAst::Number(1)],
+        }));
+
+        assert_eq!(
+            result,
+            Err(PlannerError::UnsupportedStatement {
+                statement: "INSERT INTO",
+            })
         );
     }
 
