@@ -1,8 +1,9 @@
 use crate::cli::parser::lexer::{Lexer, Symbol, Token, TokenKind};
 use crate::cli::parser::{
-    ColumnDefinitionAst, CreateTableStatement, DeleteStatement, FilterExpression,
-    InsertIntoStatement, InsertStatement, LiteralAst, Parser, ParserError, ParserResult,
-    PredicateAst, ProjectionAst, RecordIdLiteral, SelectFromStatement, SelectStatement, Statement,
+    ColumnDefinitionAst, CreateTableStatement, DeleteFromStatement, DeleteStatement,
+    FilterExpression, InsertIntoStatement, InsertStatement, LiteralAst, Parser, ParserError,
+    ParserResult, PredicateAst, ProjectionAst, RecordIdLiteral, SelectFromStatement,
+    SelectStatement, Statement,
 };
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -226,10 +227,25 @@ impl TokenParser {
     }
 
     fn parse_delete(&mut self) -> ParserResult<Statement> {
+        if self.consume_keyword("FROM") {
+            return self.parse_delete_from();
+        }
+
         self.expect_keyword("WHERE")?;
         let filter = self.parse_record_id_filter()?;
 
         Ok(Statement::Delete(DeleteStatement { filter }))
+    }
+
+    fn parse_delete_from(&mut self) -> ParserResult<Statement> {
+        let table_name = self.expect_identifier("table name")?;
+        self.expect_keyword("WHERE")?;
+        let predicate = self.parse_predicate()?;
+
+        Ok(Statement::DeleteFrom(DeleteFromStatement {
+            table_name,
+            predicate,
+        }))
     }
 
     fn parse_record_id_filter(&mut self) -> ParserResult<FilterExpression> {
@@ -903,6 +919,78 @@ mod tests {
     fn parse_select_from_rejects_compound_predicate() {
         let error = parse_sql("SELECT id FROM users WHERE id = 1 AND active = TRUE")
             .expect_err("should fail");
+
+        assert!(matches!(
+            error,
+            ParserError::UnsupportedSyntax { message, .. }
+                if message == "trailing tokens are not supported"
+        ));
+    }
+
+    #[test]
+    fn parse_delete_from_statement() {
+        let parsed = parse_sql("DELETE FROM users WHERE display_name = 'Alice';")
+            .expect("parse delete from");
+
+        assert_eq!(
+            parsed,
+            Statement::DeleteFrom(DeleteFromStatement {
+                table_name: "users".to_string(),
+                predicate: PredicateAst {
+                    column_name: "display_name".to_string(),
+                    literal: LiteralAst::String(b"Alice".to_vec()),
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn parse_delete_from_statement_case_insensitively() {
+        let parsed = parse_sql("delete from audit_log where archived = true")
+            .expect("parse delete from case insensitively");
+
+        assert_eq!(
+            parsed,
+            Statement::DeleteFrom(DeleteFromStatement {
+                table_name: "audit_log".to_string(),
+                predicate: PredicateAst {
+                    column_name: "archived".to_string(),
+                    literal: LiteralAst::Boolean(true),
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn parse_delete_from_rejects_missing_where_clause() {
+        let error = parse_sql("DELETE FROM users").expect_err("should fail");
+
+        assert!(matches!(
+            error,
+            ParserError::MissingArgument {
+                expected: "WHERE",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn parse_delete_from_rejects_missing_predicate_literal() {
+        let error = parse_sql("DELETE FROM users WHERE id =").expect_err("should fail");
+
+        assert!(matches!(
+            error,
+            ParserError::MissingArgument {
+                expected: "predicate literal",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn parse_delete_from_rejects_compound_predicate() {
+        let error =
+            parse_sql("DELETE FROM users WHERE id = 1 AND active = TRUE").expect_err("should fail");
 
         assert!(matches!(
             error,

@@ -6,6 +6,7 @@ pub enum Statement {
     Select(SelectStatement),
     SelectFrom(SelectFromStatement),
     Delete(DeleteStatement),
+    DeleteFrom(DeleteFromStatement),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +69,12 @@ pub struct PredicateAst {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeleteStatement {
     pub filter: FilterExpression,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteFromStatement {
+    pub table_name: String,
+    pub predicate: PredicateAst,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
