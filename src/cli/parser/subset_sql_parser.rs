@@ -1,7 +1,8 @@
 use crate::cli::parser::lexer::{Lexer, Symbol, Token, TokenKind};
 use crate::cli::parser::{
-    ColumnDefinitionAst, CreateTableStatement, DeleteStatement, FilterExpression, InsertStatement,
-    LiteralAst, Parser, ParserError, ParserResult, RecordIdLiteral, SelectStatement, Statement,
+    ColumnDefinitionAst, CreateTableStatement, DeleteStatement, FilterExpression,
+    InsertIntoStatement, InsertStatement, LiteralAst, Parser, ParserError, ParserResult,
+    RecordIdLiteral, SelectStatement, Statement,
 };
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -132,12 +133,38 @@ impl TokenParser {
     }
 
     fn parse_insert(&mut self) -> ParserResult<Statement> {
+        if self.consume_keyword("INTO") {
+            return self.parse_insert_into();
+        }
+
         self.expect_keyword("VALUES")?;
         self.expect_symbol(Symbol::LeftParen)?;
         let record = self.expect_record_literal()?;
         self.expect_symbol(Symbol::RightParen)?;
 
         Ok(Statement::Insert(InsertStatement { record }))
+    }
+
+    fn parse_insert_into(&mut self) -> ParserResult<Statement> {
+        let table_name = self.expect_identifier("table name")?;
+        let columns = if self.consume_symbol(Symbol::LeftParen) {
+            let columns = self.parse_identifier_list("column name")?;
+            self.expect_symbol(Symbol::RightParen)?;
+            columns
+        } else {
+            Vec::new()
+        };
+
+        self.expect_keyword("VALUES")?;
+        self.expect_symbol(Symbol::LeftParen)?;
+        let values = self.parse_literal_list("value literal")?;
+        self.expect_symbol(Symbol::RightParen)?;
+
+        Ok(Statement::InsertInto(InsertIntoStatement {
+            table_name,
+            columns,
+            values,
+        }))
     }
 
     fn parse_select(&mut self) -> ParserResult<Statement> {
@@ -180,6 +207,26 @@ impl TokenParser {
             }
             _ => Err(self.unexpected_token("record string literal")),
         }
+    }
+
+    fn parse_identifier_list(&mut self, argument_name: &'static str) -> ParserResult<Vec<String>> {
+        let mut identifiers = vec![self.expect_identifier(argument_name)?];
+
+        while self.consume_symbol(Symbol::Comma) {
+            identifiers.push(self.expect_identifier(argument_name)?);
+        }
+
+        Ok(identifiers)
+    }
+
+    fn parse_literal_list(&mut self, argument_name: &'static str) -> ParserResult<Vec<LiteralAst>> {
+        let mut literals = vec![self.expect_literal(argument_name)?];
+
+        while self.consume_symbol(Symbol::Comma) {
+            literals.push(self.expect_literal(argument_name)?);
+        }
+
+        Ok(literals)
     }
 
     fn expect_number(&mut self, argument_name: &'static str) -> ParserResult<u64> {
@@ -502,6 +549,147 @@ mod tests {
                 record: b"hello".to_vec(),
             })
         );
+    }
+
+    #[test]
+    fn parse_insert_into_statement_with_columns() {
+        let parsed = parse_sql(
+            "INSERT INTO users (id, name, active, note) \
+             VALUES (1, 'Alice', true, NULL);",
+        )
+        .expect("parse insert into");
+
+        assert_eq!(
+            parsed,
+            Statement::InsertInto(InsertIntoStatement {
+                table_name: "users".to_string(),
+                columns: vec![
+                    "id".to_string(),
+                    "name".to_string(),
+                    "active".to_string(),
+                    "note".to_string(),
+                ],
+                values: vec![
+                    LiteralAst::Number(1),
+                    LiteralAst::String(b"Alice".to_vec()),
+                    LiteralAst::Boolean(true),
+                    LiteralAst::Null,
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn parse_insert_into_statement_without_columns_case_insensitively() {
+        let parsed = parse_sql("insert into audit_log values ('created', FALSE, 2)")
+            .expect("parse insert into");
+
+        assert_eq!(
+            parsed,
+            Statement::InsertInto(InsertIntoStatement {
+                table_name: "audit_log".to_string(),
+                columns: vec![],
+                values: vec![
+                    LiteralAst::String(b"created".to_vec()),
+                    LiteralAst::Boolean(false),
+                    LiteralAst::Number(2),
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn parse_insert_into_defers_column_value_count_validation() {
+        let parsed =
+            parse_sql("INSERT INTO users (id, name) VALUES (1)").expect("syntax should be valid");
+
+        let Statement::InsertInto(statement) = parsed else {
+            panic!("expected insert into statement");
+        };
+        assert_eq!(statement.columns.len(), 2);
+        assert_eq!(statement.values.len(), 1);
+    }
+
+    #[test]
+    fn parse_insert_into_rejects_empty_column_list() {
+        let error = parse_sql("INSERT INTO users () VALUES (1)").expect_err("should fail");
+
+        assert!(matches!(
+            error,
+            ParserError::MissingArgument {
+                expected: "column name",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn parse_insert_into_rejects_trailing_column_comma() {
+        let error = parse_sql("INSERT INTO users (id,) VALUES (1)").expect_err("should fail");
+
+        assert!(matches!(
+            error,
+            ParserError::MissingArgument {
+                expected: "column name",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn parse_insert_into_rejects_empty_value_list() {
+        let error = parse_sql("INSERT INTO users (id) VALUES ()").expect_err("should fail");
+
+        assert!(matches!(
+            error,
+            ParserError::MissingArgument {
+                expected: "value literal",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn parse_insert_into_rejects_trailing_value_comma() {
+        let error = parse_sql("INSERT INTO users (id) VALUES (1,)").expect_err("should fail");
+
+        assert!(matches!(
+            error,
+            ParserError::MissingArgument {
+                expected: "value literal",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn parse_insert_into_rejects_missing_column_comma() {
+        let error =
+            parse_sql("INSERT INTO users (id name) VALUES (1, 'Alice')").expect_err("should fail");
+
+        assert!(matches!(
+            error,
+            ParserError::UnexpectedToken {
+                expected: ")",
+                found,
+                ..
+            } if found == "name"
+        ));
+    }
+
+    #[test]
+    fn parse_insert_into_rejects_missing_value_comma() {
+        let error =
+            parse_sql("INSERT INTO users (id, name) VALUES (1 'Alice')").expect_err("should fail");
+
+        assert!(matches!(
+            error,
+            ParserError::UnexpectedToken {
+                expected: ")",
+                found,
+                ..
+            } if found == "string literal"
+        ));
     }
 
     #[test]
