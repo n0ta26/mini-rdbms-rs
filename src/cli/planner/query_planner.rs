@@ -120,6 +120,24 @@ fn to_record_id(record_id: RecordIdLiteral) -> PlannerResult<RecordId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::parser::CreateTableStatement;
+
+    #[test]
+    fn plan_returns_error_for_create_table_statement() {
+        let planner = QueryPlanner::new(RuleBasedOptimizer);
+
+        let result = planner.plan(Statement::CreateTable(CreateTableStatement {
+            table_name: "users".to_string(),
+            columns: vec![],
+        }));
+
+        assert_eq!(
+            result,
+            Err(PlannerError::UnsupportedStatement {
+                statement: "CREATE TABLE",
+            })
+        );
+    }
 
     #[test]
     fn plan_insert_statement() {

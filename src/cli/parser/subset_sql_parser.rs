@@ -322,6 +322,177 @@ mod tests {
     use super::*;
 
     #[test]
+    fn parse_create_table_statement() {
+        let parsed = parse_sql(
+            "CREATE TABLE users (\
+                id INT64 NOT NULL, \
+                display_name TEXT DEFAULT 'guest', \
+                active BOOL NOT NULL DEFAULT true, \
+                retry_count INT64 DEFAULT 3, \
+                note TEXT DEFAULT NULL\
+            );",
+        )
+        .expect("parse create table");
+
+        assert_eq!(
+            parsed,
+            Statement::CreateTable(CreateTableStatement {
+                table_name: "users".to_string(),
+                columns: vec![
+                    ColumnDefinitionAst {
+                        name: "id".to_string(),
+                        type_name: "INT64".to_string(),
+                        nullable: false,
+                        default_literal: None,
+                    },
+                    ColumnDefinitionAst {
+                        name: "display_name".to_string(),
+                        type_name: "TEXT".to_string(),
+                        nullable: true,
+                        default_literal: Some(LiteralAst::String(b"guest".to_vec())),
+                    },
+                    ColumnDefinitionAst {
+                        name: "active".to_string(),
+                        type_name: "BOOL".to_string(),
+                        nullable: false,
+                        default_literal: Some(LiteralAst::Boolean(true)),
+                    },
+                    ColumnDefinitionAst {
+                        name: "retry_count".to_string(),
+                        type_name: "INT64".to_string(),
+                        nullable: true,
+                        default_literal: Some(LiteralAst::Number(3)),
+                    },
+                    ColumnDefinitionAst {
+                        name: "note".to_string(),
+                        type_name: "TEXT".to_string(),
+                        nullable: true,
+                        default_literal: Some(LiteralAst::Null),
+                    },
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn parse_create_table_statement_case_insensitive() {
+        let parsed = parse_sql("create table events (enabled bool not null default FALSE)")
+            .expect("parse create table");
+
+        assert_eq!(
+            parsed,
+            Statement::CreateTable(CreateTableStatement {
+                table_name: "events".to_string(),
+                columns: vec![ColumnDefinitionAst {
+                    name: "enabled".to_string(),
+                    type_name: "bool".to_string(),
+                    nullable: false,
+                    default_literal: Some(LiteralAst::Boolean(false)),
+                }],
+            })
+        );
+    }
+
+    #[test]
+    fn parse_create_table_defers_semantic_validation() {
+        let parsed = parse_sql("CREATE TABLE samples (value CUSTOM, value CUSTOM)")
+            .expect("syntax should be valid");
+
+        let Statement::CreateTable(statement) = parsed else {
+            panic!("expected create table statement");
+        };
+        assert_eq!(statement.columns.len(), 2);
+        assert!(
+            statement
+                .columns
+                .iter()
+                .all(|column| column.type_name == "CUSTOM")
+        );
+    }
+
+    #[test]
+    fn parse_create_table_rejects_empty_column_list() {
+        let error = parse_sql("CREATE TABLE users ()").expect_err("should fail");
+
+        assert_eq!(
+            error,
+            ParserError::MissingArgument {
+                position: 20,
+                expected: "column definition",
+            }
+        );
+    }
+
+    #[test]
+    fn parse_create_table_rejects_trailing_comma() {
+        let error = parse_sql("CREATE TABLE users (id INT64,)").expect_err("should fail");
+
+        assert_eq!(
+            error,
+            ParserError::MissingArgument {
+                position: 29,
+                expected: "column definition",
+            }
+        );
+    }
+
+    #[test]
+    fn parse_create_table_rejects_missing_column_type() {
+        let error = parse_sql("CREATE TABLE users (id)").expect_err("should fail");
+
+        assert_eq!(
+            error,
+            ParserError::MissingArgument {
+                position: 22,
+                expected: "column type",
+            }
+        );
+    }
+
+    #[test]
+    fn parse_create_table_rejects_incomplete_not_null_constraint() {
+        let error =
+            parse_sql("CREATE TABLE users (id INT64 NOT DEFAULT 1)").expect_err("should fail");
+
+        assert!(matches!(
+            error,
+            ParserError::UnexpectedToken {
+                expected: "NULL",
+                found,
+                ..
+            } if found == "DEFAULT"
+        ));
+    }
+
+    #[test]
+    fn parse_create_table_rejects_missing_default_literal() {
+        let error = parse_sql("CREATE TABLE users (id INT64 DEFAULT)").expect_err("should fail");
+
+        assert!(matches!(
+            error,
+            ParserError::MissingArgument {
+                expected: "default literal",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn parse_create_table_rejects_non_literal_default() {
+        let error = parse_sql("CREATE TABLE users (created_at TEXT DEFAULT current_time)")
+            .expect_err("should fail");
+
+        assert!(matches!(
+            error,
+            ParserError::UnexpectedToken {
+                expected: "default literal",
+                found,
+                ..
+            } if found == "current_time"
+        ));
+    }
+
+    #[test]
     fn parse_insert_statement() {
         let parsed = parse_sql("INSERT VALUES ('hello');").expect("parse insert");
 
