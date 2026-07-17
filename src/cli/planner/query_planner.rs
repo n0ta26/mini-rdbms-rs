@@ -130,7 +130,10 @@ fn to_record_id(record_id: RecordIdLiteral) -> PlannerResult<RecordId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::parser::{CreateTableStatement, InsertIntoStatement, LiteralAst};
+    use crate::cli::parser::{
+        CreateTableStatement, InsertIntoStatement, LiteralAst, PredicateAst, ProjectionAst,
+        SelectFromStatement,
+    };
 
     #[test]
     fn plan_returns_error_for_create_table_statement() {
@@ -200,6 +203,29 @@ mod tests {
             ExecutionPlan::SelectById {
                 record_id: RecordId::new(3, 9)
             }
+        );
+    }
+
+    #[test]
+    fn plan_returns_error_for_select_from_statement() {
+        let planner = QueryPlanner::new(RuleBasedOptimizer);
+
+        let result = planner.plan(Statement::SelectFrom(SelectFromStatement {
+            table_name: "users".to_string(),
+            projections: vec![ProjectionAst {
+                column_name: "id".to_string(),
+            }],
+            predicate: Some(PredicateAst {
+                column_name: "id".to_string(),
+                literal: LiteralAst::Number(1),
+            }),
+        }));
+
+        assert_eq!(
+            result,
+            Err(PlannerError::UnsupportedStatement {
+                statement: "SELECT FROM",
+            })
         );
     }
 
