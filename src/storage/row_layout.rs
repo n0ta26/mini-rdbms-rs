@@ -79,3 +79,74 @@ pub const fn variable_payload_offset(
 ) -> Option<usize> {
     fixed_region_offset(column_count).checked_add(fixed_region_size)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defines_the_version_1_header_offsets() {
+        assert_eq!(ROW_VERSION_OFFSET, 0);
+        assert_eq!(ROW_FLAGS_OFFSET, 2);
+        assert_eq!(ROW_COLUMN_COUNT_OFFSET, 4);
+        assert_eq!(ROW_RESERVED_OFFSET, 8);
+        assert_eq!(ROW_HEADER_SIZE, 16);
+        assert_eq!(ROW_NULL_BITMAP_OFFSET, ROW_HEADER_SIZE);
+    }
+
+    #[test]
+    fn rounds_null_bitmap_length_up_to_a_whole_byte() {
+        let cases = [
+            (0, 0),
+            (1, 1),
+            (7, 1),
+            (8, 1),
+            (9, 2),
+            (15, 2),
+            (16, 2),
+            (17, 3),
+        ];
+
+        for (column_count, expected) in cases {
+            assert_eq!(
+                null_bitmap_len(column_count),
+                expected,
+                "column count: {column_count}"
+            );
+        }
+    }
+
+    #[test]
+    fn places_the_fixed_region_after_the_null_bitmap() {
+        assert_eq!(fixed_region_offset(0), 16);
+        assert_eq!(fixed_region_offset(1), 17);
+        assert_eq!(fixed_region_offset(8), 17);
+        assert_eq!(fixed_region_offset(9), 18);
+    }
+
+    #[test]
+    fn calculates_fixed_value_offsets_from_preceding_slot_sizes() {
+        assert_eq!(fixed_value_offset(9, 0), Some(18));
+        assert_eq!(fixed_value_offset(9, 8), Some(26));
+        assert_eq!(fixed_value_offset(9, 17), Some(35));
+    }
+
+    #[test]
+    fn places_the_variable_payload_after_all_fixed_slots() {
+        assert_eq!(variable_payload_offset(0, 0), Some(16));
+        assert_eq!(variable_payload_offset(9, 25), Some(43));
+    }
+
+    #[test]
+    fn rejects_offsets_that_overflow_usize() {
+        assert_eq!(fixed_value_offset(1, usize::MAX), None);
+        assert_eq!(variable_payload_offset(1, usize::MAX), None);
+    }
+
+    #[test]
+    fn defines_variable_value_references_as_two_u32_fields() {
+        assert_eq!(VARIABLE_VALUE_OFFSET_SIZE, 4);
+        assert_eq!(VARIABLE_VALUE_LENGTH_SIZE, 4);
+        assert_eq!(VARIABLE_VALUE_REFERENCE_SIZE, 8);
+    }
+}
