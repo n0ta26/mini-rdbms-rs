@@ -236,3 +236,252 @@ fn read_i64(row_bytes: &[u8], offset: usize) -> i64 {
             .expect("the row boundary was validated before reading an i64"),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn column(column_id: u64, name: &str, data_type: ColumnType, nullable: bool) -> ColumnSchema {
+        ColumnSchema::new(column_id, name, data_type, nullable, None)
+    }
+
+    fn schema(columns: Vec<ColumnSchema>) -> TableSchema {
+        TableSchema::new(1, "records", columns).expect("test schema must be valid")
+    }
+
+    fn row_bytes(
+        column_count: u32,
+        null_bitmap: &[u8],
+        fixed_region: &[u8],
+        variable_payload: &[u8],
+    ) -> Vec<u8> {
+        let mut row = Vec::new();
+        row.extend_from_slice(&ROW_FORMAT_VERSION.to_le_bytes());
+        row.extend_from_slice(&ROW_FLAGS_V1.to_le_bytes());
+        row.extend_from_slice(&column_count.to_le_bytes());
+        row.extend_from_slice(&ROW_RESERVED_V1.to_le_bytes());
+        row.extend_from_slice(null_bitmap);
+        row.extend_from_slice(fixed_region);
+        row.extend_from_slice(variable_payload);
+        row
+    }
+
+    #[test]
+    fn decodes_every_supported_type_in_schema_order() {
+        let schema = schema(vec![
+            column(1, "id", ColumnType::Int64, false),
+            column(2, "enabled", ColumnType::Bool, false),
+            column(3, "label", ColumnType::Text, false),
+            column(4, "payload", ColumnType::Bytes, false),
+        ]);
+        let mut fixed_region = Vec::new();
+        fixed_region.extend_from_slice(&(-2_i64).to_le_bytes());
+        fixed_region.push(1);
+        fixed_region.extend_from_slice(&0_u32.to_le_bytes());
+        fixed_region.extend_from_slice(&2_u32.to_le_bytes());
+        fixed_region.extend_from_slice(&2_u32.to_le_bytes());
+        fixed_region.extend_from_slice(&2_u32.to_le_bytes());
+        let row = row_bytes(4, &[0], &fixed_region, &[0xc3, 0xa9, 0, 255]);
+
+        assert_eq!(
+            decode_row(&schema, &row),
+            Ok(vec![
+                Value::Int64(-2),
+                Value::Bool(true),
+                Value::Text("é".to_owned()),
+                Value::Bytes(vec![0, 255]),
+            ])
+        );
+    }
+
+    #[test]
+    fn decodes_null_bitmap_across_bytes_and_ignores_null_slots() {
+        let schema = schema(
+            (0_u64..9)
+                .map(|index| column(index, &format!("flag_{index}"), ColumnType::Bool, true))
+                .collect(),
+        );
+        let row = row_bytes(
+            9,
+            &[0b1000_0001, 0b0000_0001],
+            &[2, 1, 0, 1, 0, 1, 0, 2, 2],
+            &[],
+        );
+
+        assert_eq!(
+            decode_row(&schema, &row),
+            Ok(vec![
+                Value::Null,
+                Value::Bool(true),
+                Value::Bool(false),
+                Value::Bool(true),
+                Value::Bool(false),
+                Value::Bool(true),
+                Value::Bool(false),
+                Value::Null,
+                Value::Null,
+            ])
+        );
+    }
+
+    #[test]
+    fn rejects_rows_shorter_than_the_header_or_fixed_region() {
+        let schema = schema(vec![column(1, "id", ColumnType::Int64, false)]);
+
+        assert_eq!(
+            decode_row(&schema, &[0; ROW_HEADER_SIZE - 1]),
+            Err(RowCodecError::RowTooShort {
+                minimum: ROW_HEADER_SIZE,
+                actual: ROW_HEADER_SIZE - 1,
+            })
+        );
+
+        let truncated = row_bytes(1, &[0], &[], &[]);
+        assert_eq!(
+            decode_row(&schema, &truncated),
+            Err(RowCodecError::RowTooShort {
+                minimum: ROW_HEADER_SIZE + 1 + size_of::<i64>(),
+                actual: ROW_HEADER_SIZE + 1,
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_version_1_header_fields() {
+        let schema = schema(vec![column(1, "enabled", ColumnType::Bool, false)]);
+        let valid = row_bytes(1, &[0], &[1], &[]);
+
+        let mut unsupported_version = valid.clone();
+        unsupported_version[ROW_VERSION_OFFSET..ROW_FLAGS_OFFSET]
+            .copy_from_slice(&2_u16.to_le_bytes());
+        assert_eq!(
+            decode_row(&schema, &unsupported_version),
+            Err(RowCodecError::UnsupportedVersion {
+                expected: ROW_FORMAT_VERSION,
+                actual: 2,
+            })
+        );
+
+        let mut invalid_flags = valid.clone();
+        invalid_flags[ROW_FLAGS_OFFSET..ROW_COLUMN_COUNT_OFFSET]
+            .copy_from_slice(&1_u16.to_le_bytes());
+        assert_eq!(
+            decode_row(&schema, &invalid_flags),
+            Err(RowCodecError::InvalidFlags { actual: 1 })
+        );
+
+        let mut wrong_column_count = valid.clone();
+        wrong_column_count[ROW_COLUMN_COUNT_OFFSET..ROW_RESERVED_OFFSET]
+            .copy_from_slice(&2_u32.to_le_bytes());
+        assert_eq!(
+            decode_row(&schema, &wrong_column_count),
+            Err(RowCodecError::ColumnCountMismatch {
+                expected: 1,
+                actual: 2,
+            })
+        );
+
+        let mut invalid_reserved = valid;
+        invalid_reserved[ROW_RESERVED_OFFSET..ROW_NULL_BITMAP_OFFSET]
+            .copy_from_slice(&1_u64.to_le_bytes());
+        assert_eq!(
+            decode_row(&schema, &invalid_reserved),
+            Err(RowCodecError::InvalidReserved { actual: 1 })
+        );
+    }
+
+    #[test]
+    fn rejects_nonzero_unused_null_bitmap_bits() {
+        let schema = schema(vec![column(1, "enabled", ColumnType::Bool, false)]);
+        let row = row_bytes(1, &[0b1000_0000], &[1], &[]);
+
+        assert_eq!(
+            decode_row(&schema, &row),
+            Err(RowCodecError::InvalidNullBitmapPadding {
+                actual: 0b1000_0000,
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_null_for_a_non_nullable_column_with_column_context() {
+        let schema = schema(vec![column(1, "enabled", ColumnType::Bool, false)]);
+        let row = row_bytes(1, &[1], &[0], &[]);
+
+        assert_eq!(
+            decode_row(&schema, &row),
+            Err(RowCodecError::NotNullViolation {
+                column_index: 0,
+                column_name: "enabled".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_a_noncanonical_boolean_with_column_context() {
+        let schema = schema(vec![column(1, "enabled", ColumnType::Bool, false)]);
+        let row = row_bytes(1, &[0], &[2], &[]);
+
+        assert_eq!(
+            decode_row(&schema, &row),
+            Err(RowCodecError::InvalidBool {
+                column_index: 0,
+                column_name: "enabled".to_owned(),
+                actual: 2,
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_an_out_of_bounds_variable_value_reference() {
+        let schema = schema(vec![column(1, "payload", ColumnType::Bytes, false)]);
+        let mut reference = Vec::new();
+        reference.extend_from_slice(&1_u32.to_le_bytes());
+        reference.extend_from_slice(&2_u32.to_le_bytes());
+        let row = row_bytes(1, &[0], &reference, &[7, 8]);
+
+        assert_eq!(
+            decode_row(&schema, &row),
+            Err(RowCodecError::VariableValueOutOfBounds {
+                column_index: 0,
+                column_name: "payload".to_owned(),
+                offset: 1,
+                length: 2,
+                payload_length: 2,
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_utf8_text() {
+        let schema = schema(vec![column(1, "label", ColumnType::Text, false)]);
+        let mut reference = Vec::new();
+        reference.extend_from_slice(&0_u32.to_le_bytes());
+        reference.extend_from_slice(&1_u32.to_le_bytes());
+        let row = row_bytes(1, &[0], &reference, &[0xff]);
+
+        assert_eq!(
+            decode_row(&schema, &row),
+            Err(RowCodecError::InvalidTextEncoding {
+                column_index: 0,
+                column_name: "label".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_every_truncation_of_a_variable_length_row_without_panicking() {
+        let schema = schema(vec![column(1, "label", ColumnType::Text, false)]);
+        let mut reference = Vec::new();
+        reference.extend_from_slice(&0_u32.to_le_bytes());
+        reference.extend_from_slice(&3_u32.to_le_bytes());
+        let valid = row_bytes(1, &[0], &reference, b"row");
+
+        for truncated_length in 0..valid.len() {
+            assert!(
+                decode_row(&schema, &valid[..truncated_length]).is_err(),
+                "truncated length: {truncated_length}"
+            );
+        }
+    }
+}
