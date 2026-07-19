@@ -43,7 +43,7 @@ pub const VARIABLE_VALUE_REFERENCE_SIZE: usize =
 /// Returns the number of bytes needed to represent `column_count` NULL bits.
 pub const fn null_bitmap_len(column_count: usize) -> usize {
     let full_bytes = column_count / NULL_BITMAP_COLUMNS_PER_BYTE;
-    let partial_byte = if column_count % NULL_BITMAP_COLUMNS_PER_BYTE == 0 {
+    let partial_byte = if column_count.is_multiple_of(NULL_BITMAP_COLUMNS_PER_BYTE) {
         0
     } else {
         1
