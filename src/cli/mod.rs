@@ -1,3 +1,4 @@
+pub mod binder;
 pub mod client;
 pub mod executor;
 pub mod optimizer;
