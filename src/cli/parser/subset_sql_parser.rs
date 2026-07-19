@@ -27,6 +27,23 @@ pub fn parse_sql(sql: &str) -> ParserResult<Statement> {
     parser.parse_statement()
 }
 
+pub(crate) fn parse_literal(sql: &str) -> ParserResult<LiteralAst> {
+    let tokens = Lexer::tokenize(sql)?;
+    let mut parser = TokenParser::new(tokens);
+    let literal = parser.expect_literal("literal")?;
+
+    parser.consume_symbol(Symbol::Semicolon);
+
+    if !parser.is_eof() {
+        return Err(ParserError::UnsupportedSyntax {
+            position: parser.current().position,
+            message: "trailing tokens are not supported".to_string(),
+        });
+    }
+
+    Ok(literal)
+}
+
 struct TokenParser {
     tokens: Vec<Token>,
     cursor: usize,

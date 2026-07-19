@@ -1,4 +1,5 @@
 use crate::access::AccessError;
+use crate::catalog::ColumnType;
 use crate::cli::executor::{ExecutionOutput, ExecutorError};
 use crate::cli::parser::ParserError;
 use crate::cli::planner::PlannerError;
@@ -31,6 +32,36 @@ pub fn format_planner_error(error: &PlannerError) -> String {
         PlannerError::Binding { source } => {
             format!("Plan error: {source}")
         }
+        PlannerError::ValueCountMismatch {
+            table_name,
+            column_names,
+            expected,
+            actual,
+        } => format!(
+            "Plan error: value count mismatch in table {table_name} for columns [{}]: expected={expected}, actual={actual}",
+            column_names.join(", ")
+        ),
+        PlannerError::NotNullViolation {
+            table_name,
+            column_name,
+        } => format!("Plan error: not-null violation in table {table_name}, column {column_name}"),
+        PlannerError::TypeMismatch {
+            table_name,
+            column_name,
+            expected,
+            actual,
+        } => format!(
+            "Plan error: type mismatch in table {table_name}, column {column_name}: expected={}, actual={}",
+            format_column_type(*expected),
+            format_column_type(*actual)
+        ),
+        PlannerError::InvalidDefault {
+            table_name,
+            column_name,
+            default_expression,
+        } => format!(
+            "Plan error: invalid default in table {table_name}, column {column_name}: {default_expression}"
+        ),
         PlannerError::UnsupportedStatement { statement } => {
             format!("Plan error: unsupported statement: {statement}")
         }
@@ -43,6 +74,15 @@ pub fn format_planner_error(error: &PlannerError) -> String {
         PlannerError::InvalidRecordIdLiteral { page_id, slot_id } => {
             format!("Plan error: invalid record_id literal ({page_id}, {slot_id})")
         }
+    }
+}
+
+fn format_column_type(column_type: ColumnType) -> &'static str {
+    match column_type {
+        ColumnType::Int64 => "INT64",
+        ColumnType::Bool => "BOOL",
+        ColumnType::Text => "TEXT",
+        ColumnType::Bytes => "BYTES",
     }
 }
 
@@ -124,6 +164,63 @@ mod tests {
         assert_eq!(
             format_planner_error(&error),
             "Plan error: unknown column in table accounts: missing"
+        );
+    }
+
+    #[test]
+    fn formats_value_count_mismatch_with_table_and_columns() {
+        let error = PlannerError::ValueCountMismatch {
+            table_name: "accounts".to_owned(),
+            column_names: vec!["id".to_owned(), "name".to_owned()],
+            expected: 2,
+            actual: 1,
+        };
+
+        assert_eq!(
+            format_planner_error(&error),
+            "Plan error: value count mismatch in table accounts for columns [id, name]: expected=2, actual=1"
+        );
+    }
+
+    #[test]
+    fn formats_not_null_violation_with_table_and_column() {
+        let error = PlannerError::NotNullViolation {
+            table_name: "accounts".to_owned(),
+            column_name: "id".to_owned(),
+        };
+
+        assert_eq!(
+            format_planner_error(&error),
+            "Plan error: not-null violation in table accounts, column id"
+        );
+    }
+
+    #[test]
+    fn formats_type_mismatch_with_table_column_and_types() {
+        let error = PlannerError::TypeMismatch {
+            table_name: "accounts".to_owned(),
+            column_name: "enabled".to_owned(),
+            expected: ColumnType::Bool,
+            actual: ColumnType::Text,
+        };
+
+        assert_eq!(
+            format_planner_error(&error),
+            "Plan error: type mismatch in table accounts, column enabled: expected=BOOL, actual=TEXT"
+        );
+    }
+
+    #[test]
+    fn formats_invalid_default_with_table_and_column() {
+        let error = PlannerError::InvalidDefault {
+            table_name: "accounts".to_owned(),
+            column_name: "enabled".to_owned(),
+            default_expression: "NOT A LITERAL".to_owned(),
+        };
+
+        assert_eq!(
+            format_planner_error(&error),
+            "Plan error: invalid default in table accounts, column enabled: NOT A LITERAL"
         );
     }
 }

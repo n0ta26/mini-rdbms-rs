@@ -12,4 +12,5 @@ pub use ast::{
 };
 pub use error::{ParserError, ParserResult};
 pub use parser::Parser;
+pub(crate) use subset_sql_parser::parse_literal;
 pub use subset_sql_parser::{SubsetSqlParser, parse_sql};
