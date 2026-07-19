@@ -78,6 +78,14 @@ where
 
     fn lower_logical_plan(&self, logical_plan: LogicalPlan) -> PlannerResult<ExecutionPlan> {
         match logical_plan {
+            LogicalPlan::CreateTable { .. }
+            | LogicalPlan::InsertRow { .. }
+            | LogicalPlan::SeqScan { .. }
+            | LogicalPlan::Filter { .. }
+            | LogicalPlan::Projection { .. }
+            | LogicalPlan::DeleteByFilter { .. } => Err(PlannerError::UnsupportedStatement {
+                statement: "table-oriented logical plan",
+            }),
             LogicalPlan::Insert { record } => Ok(ExecutionPlan::Insert { record }),
             LogicalPlan::Select { filter } => self.lower_select(filter),
             LogicalPlan::Delete { filter } => self.lower_delete(filter),
