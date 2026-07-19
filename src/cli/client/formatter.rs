@@ -28,6 +28,9 @@ pub fn format_parser_error(error: &ParserError) -> String {
 
 pub fn format_planner_error(error: &PlannerError) -> String {
     match error {
+        PlannerError::Binding { source } => {
+            format!("Plan error: {source}")
+        }
         PlannerError::UnsupportedStatement { statement } => {
             format!("Plan error: unsupported statement: {statement}")
         }
