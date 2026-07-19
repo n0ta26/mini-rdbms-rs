@@ -7,12 +7,38 @@ pub struct RuleBasedOptimizer;
 impl Optimizer for RuleBasedOptimizer {
     fn optimize(&self, plan: LogicalPlan) -> LogicalPlan {
         match plan {
+            LogicalPlan::CreateTable {
+                table_name,
+                columns,
+            } => LogicalPlan::CreateTable {
+                table_name,
+                columns,
+            },
             LogicalPlan::Insert { record } => LogicalPlan::Insert { record },
+            LogicalPlan::InsertRow { table_id, values } => {
+                LogicalPlan::InsertRow { table_id, values }
+            }
             LogicalPlan::Select { filter } => LogicalPlan::Select {
                 filter: normalize_filter(filter),
             },
+            LogicalPlan::SeqScan { table_id } => LogicalPlan::SeqScan { table_id },
+            LogicalPlan::Filter { input, predicate } => LogicalPlan::Filter {
+                input: Box::new(self.optimize(*input)),
+                predicate,
+            },
+            LogicalPlan::Projection { input, expressions } => LogicalPlan::Projection {
+                input: Box::new(self.optimize(*input)),
+                expressions,
+            },
             LogicalPlan::Delete { filter } => LogicalPlan::Delete {
                 filter: normalize_filter(filter),
+            },
+            LogicalPlan::DeleteByFilter {
+                table_id,
+                predicate,
+            } => LogicalPlan::DeleteByFilter {
+                table_id,
+                predicate,
             },
         }
     }
