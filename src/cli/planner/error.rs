@@ -1,12 +1,45 @@
+use crate::catalog::ColumnType;
 use crate::cli::binder::BinderError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlannerError {
-    Binding { source: BinderError },
-    UnsupportedStatement { statement: &'static str },
-    UnsupportedFilter { message: String },
-    UnsatisfiableFilter { operation: &'static str },
-    InvalidRecordIdLiteral { page_id: u64, slot_id: u64 },
+    Binding {
+        source: BinderError,
+    },
+    ValueCountMismatch {
+        table_name: String,
+        column_names: Vec<String>,
+        expected: usize,
+        actual: usize,
+    },
+    NotNullViolation {
+        table_name: String,
+        column_name: String,
+    },
+    TypeMismatch {
+        table_name: String,
+        column_name: String,
+        expected: ColumnType,
+        actual: ColumnType,
+    },
+    InvalidDefault {
+        table_name: String,
+        column_name: String,
+        default_expression: String,
+    },
+    UnsupportedStatement {
+        statement: &'static str,
+    },
+    UnsupportedFilter {
+        message: String,
+    },
+    UnsatisfiableFilter {
+        operation: &'static str,
+    },
+    InvalidRecordIdLiteral {
+        page_id: u64,
+        slot_id: u64,
+    },
 }
 
 impl From<BinderError> for PlannerError {
