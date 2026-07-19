@@ -119,3 +119,176 @@ fn to_bound_column(table: &TableSchema, column: &ColumnSchema) -> BoundColumnRef
         nullable: column.nullable(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::{ColumnType, TableId};
+    use crate::cli::binder::BinderError;
+    use crate::cli::parser::{
+        DeleteFromStatement, InsertIntoStatement, LiteralAst, PredicateAst, ProjectionAst,
+        SelectFromStatement,
+    };
+
+    fn test_catalog() -> Catalog {
+        Catalog::from_tables([TableSchema::new(
+            10,
+            "accounts",
+            vec![
+                ColumnSchema::new(1, "id", ColumnType::Int64, false, None),
+                ColumnSchema::new(2, "name", ColumnType::Text, true, None),
+                ColumnSchema::new(3, "enabled", ColumnType::Bool, false, None),
+            ],
+        )
+        .unwrap()])
+        .unwrap()
+    }
+
+    #[test]
+    fn binds_select_table_projection_and_predicate() {
+        let catalog = test_catalog();
+        let binder = Binder::new(&catalog);
+
+        let bound = binder
+            .bind(Statement::SelectFrom(SelectFromStatement {
+                table_name: "accounts".to_owned(),
+                projections: vec![
+                    ProjectionAst {
+                        column_name: "id".to_owned(),
+                    },
+                    ProjectionAst {
+                        column_name: "name".to_owned(),
+                    },
+                ],
+                predicate: Some(PredicateAst {
+                    column_name: "enabled".to_owned(),
+                    literal: LiteralAst::Boolean(true),
+                }),
+            }))
+            .unwrap();
+
+        let BoundStatement::SelectFrom(bound) = bound else {
+            panic!("expected bound select from statement");
+        };
+        assert_eq!(bound.table.table_id, TableId::new(10));
+        assert_eq!(bound.table.schema.table_name(), "accounts");
+        assert_eq!(
+            bound.projections,
+            vec![
+                BoundColumnRef {
+                    table_id: TableId::new(10),
+                    column_id: 1,
+                    data_type: ColumnType::Int64,
+                    nullable: false,
+                },
+                BoundColumnRef {
+                    table_id: TableId::new(10),
+                    column_id: 2,
+                    data_type: ColumnType::Text,
+                    nullable: true,
+                },
+            ]
+        );
+        assert_eq!(
+            bound.predicate,
+            Some(BoundPredicate {
+                column: BoundColumnRef {
+                    table_id: TableId::new(10),
+                    column_id: 3,
+                    data_type: ColumnType::Bool,
+                    nullable: false,
+                },
+                literal: LiteralAst::Boolean(true),
+            })
+        );
+    }
+
+    #[test]
+    fn binds_insert_and_delete_columns() {
+        let catalog = test_catalog();
+        let binder = Binder::new(&catalog);
+
+        let insert = binder
+            .bind(Statement::InsertInto(InsertIntoStatement {
+                table_name: "accounts".to_owned(),
+                columns: vec!["name".to_owned(), "id".to_owned()],
+                values: vec![LiteralAst::String(b"Alice".to_vec()), LiteralAst::Number(7)],
+            }))
+            .unwrap();
+        let BoundStatement::InsertInto(insert) = insert else {
+            panic!("expected bound insert into statement");
+        };
+        assert_eq!(insert.table.table_id, TableId::new(10));
+        assert_eq!(
+            insert
+                .columns
+                .iter()
+                .map(|column| column.column_id)
+                .collect::<Vec<_>>(),
+            vec![2, 1]
+        );
+        assert_eq!(
+            insert.values,
+            vec![LiteralAst::String(b"Alice".to_vec()), LiteralAst::Number(7)]
+        );
+
+        let delete = binder
+            .bind(Statement::DeleteFrom(DeleteFromStatement {
+                table_name: "accounts".to_owned(),
+                predicate: PredicateAst {
+                    column_name: "enabled".to_owned(),
+                    literal: LiteralAst::Boolean(false),
+                },
+            }))
+            .unwrap();
+        let BoundStatement::DeleteFrom(delete) = delete else {
+            panic!("expected bound delete from statement");
+        };
+        assert_eq!(delete.table.table_id, TableId::new(10));
+        assert_eq!(delete.predicate.column.column_id, 3);
+        assert_eq!(delete.predicate.literal, LiteralAst::Boolean(false));
+    }
+
+    #[test]
+    fn rejects_unknown_table() {
+        let catalog = test_catalog();
+        let binder = Binder::new(&catalog);
+
+        let result = binder.bind(Statement::SelectFrom(SelectFromStatement {
+            table_name: "missing".to_owned(),
+            projections: vec![ProjectionAst {
+                column_name: "id".to_owned(),
+            }],
+            predicate: None,
+        }));
+
+        assert_eq!(
+            result,
+            Err(BinderError::UnknownTable {
+                table_name: "missing".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_column() {
+        let catalog = test_catalog();
+        let binder = Binder::new(&catalog);
+
+        let result = binder.bind(Statement::SelectFrom(SelectFromStatement {
+            table_name: "accounts".to_owned(),
+            projections: vec![ProjectionAst {
+                column_name: "missing".to_owned(),
+            }],
+            predicate: None,
+        }));
+
+        assert_eq!(
+            result,
+            Err(BinderError::UnknownColumn {
+                table_name: "accounts".to_owned(),
+                column_name: "missing".to_owned(),
+            })
+        );
+    }
+}

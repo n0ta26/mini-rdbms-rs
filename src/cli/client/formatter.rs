@@ -106,3 +106,24 @@ fn format_page_error(error: &PageError) -> String {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::binder::BinderError;
+
+    #[test]
+    fn formats_binding_errors_as_planner_errors() {
+        let error = PlannerError::Binding {
+            source: BinderError::UnknownColumn {
+                table_name: "accounts".to_owned(),
+                column_name: "missing".to_owned(),
+            },
+        };
+
+        assert_eq!(
+            format_planner_error(&error),
+            "Plan error: unknown column in table accounts: missing"
+        );
+    }
+}

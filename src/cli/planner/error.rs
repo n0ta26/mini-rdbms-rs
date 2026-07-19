@@ -16,3 +16,20 @@ impl From<BinderError> for PlannerError {
 }
 
 pub type PlannerResult<T> = Result<T, PlannerError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_binder_error_to_planner_error() {
+        let source = BinderError::UnknownTable {
+            table_name: "missing".to_owned(),
+        };
+
+        assert_eq!(
+            PlannerError::from(source.clone()),
+            PlannerError::Binding { source }
+        );
+    }
+}

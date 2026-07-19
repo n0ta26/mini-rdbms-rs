@@ -43,3 +43,21 @@ impl fmt::Display for BinderError {
 }
 
 impl std::error::Error for BinderError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn describes_ambiguous_column_with_candidate_tables() {
+        let error = BinderError::AmbiguousColumn {
+            column_name: "id".to_owned(),
+            table_names: vec!["accounts".to_owned(), "orders".to_owned()],
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "ambiguous column id found in tables: accounts, orders"
+        );
+    }
+}
