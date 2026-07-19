@@ -75,3 +75,40 @@ impl LogicalExpression {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn column(data_type: ColumnType, nullable: bool) -> BoundColumnRef {
+        BoundColumnRef {
+            table_id: TableId::new(10),
+            column_id: 2,
+            data_type,
+            nullable,
+        }
+    }
+
+    #[test]
+    fn reports_expression_type_and_nullability() {
+        let non_null_equality = LogicalExpression::Equals {
+            left: Box::new(LogicalExpression::Column(column(ColumnType::Int64, false))),
+            right: Box::new(LogicalExpression::Literal {
+                value: LiteralAst::Number(7),
+                data_type: ColumnType::Int64,
+            }),
+        };
+        let nullable_equality = LogicalExpression::Equals {
+            left: Box::new(LogicalExpression::Column(column(ColumnType::Text, true))),
+            right: Box::new(LogicalExpression::Literal {
+                value: LiteralAst::Null,
+                data_type: ColumnType::Text,
+            }),
+        };
+
+        assert_eq!(non_null_equality.data_type(), ColumnType::Bool);
+        assert!(!non_null_equality.nullable());
+        assert_eq!(nullable_equality.data_type(), ColumnType::Bool);
+        assert!(nullable_equality.nullable());
+    }
+}

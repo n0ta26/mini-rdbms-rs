@@ -124,3 +124,45 @@ fn predicate_expression(predicate: BoundPredicate) -> LogicalExpression {
         }),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::{ColumnSchema, ColumnType, TableSchema};
+    use crate::cli::binder::{BoundColumnRef, BoundTableRef};
+
+    #[test]
+    fn rejects_insert_rows_with_mismatched_values() {
+        let schema = TableSchema::new(
+            10,
+            "accounts",
+            vec![ColumnSchema::new(1, "id", ColumnType::Int64, false, None)],
+        )
+        .unwrap();
+        let statement = BoundStatement::InsertInto(BoundInsertIntoStatement {
+            table: BoundTableRef {
+                table_id: schema.table_id(),
+                schema,
+            },
+            columns: vec![BoundColumnRef {
+                table_id: 10.into(),
+                column_id: 1,
+                data_type: ColumnType::Int64,
+                nullable: false,
+            }],
+            values: vec![],
+        });
+
+        let result = LogicalPlanner::new().plan(statement);
+
+        assert_eq!(
+            result,
+            Err(PlannerError::ValueCountMismatch {
+                table_name: "accounts".to_owned(),
+                column_names: vec!["id".to_owned()],
+                expected: 1,
+                actual: 0,
+            })
+        );
+    }
+}
