@@ -1,5 +1,6 @@
 use crate::access::AccessMethod;
 use crate::cli::executor::{ExecutionOutput, ExecutionPlan, ExecutorResult};
+use crate::storage::encode_row;
 
 pub trait Executor {
     fn execute(&mut self, plan: ExecutionPlan) -> ExecutorResult<ExecutionOutput>;
@@ -44,6 +45,11 @@ where
                 let record_id = self.access_method.insert(&record)?;
                 Ok(ExecutionOutput::Inserted { record_id })
             }
+            ExecutionPlan::InsertRow { schema, values } => {
+                let record = encode_row(&schema, &values)?;
+                let record_id = self.access_method.insert_into(schema.table_id(), &record)?;
+                Ok(ExecutionOutput::Inserted { record_id })
+            }
             ExecutionPlan::SelectById { record_id } => {
                 let record = self.access_method.read(record_id)?;
                 Ok(ExecutionOutput::Selected { record })
@@ -60,13 +66,17 @@ where
 mod tests {
     use super::*;
     use crate::access::{AccessError, RecordId};
-    use crate::catalog::{ColumnSchema, ColumnType, TableSchema, TableStorageDescriptor};
+    use crate::catalog::{
+        ColumnSchema, ColumnType, TableId, TableSchema, TableStorageDescriptor, Value,
+    };
+    use crate::storage::{RowCodecError, decode_row};
 
     #[derive(Debug, Default)]
     struct MockAccessMethod {
         next_slot_id: u16,
         records: Vec<(RecordId, Vec<u8>)>,
         tables: Vec<TableSchema>,
+        inserted_table_ids: Vec<TableId>,
     }
 
     impl MockAccessMethod {
@@ -100,6 +110,16 @@ mod tests {
 
             self.records.push((record_id, record.to_vec()));
 
+            Ok(record_id)
+        }
+
+        fn insert_into(
+            &mut self,
+            table_id: TableId,
+            record: &[u8],
+        ) -> crate::access::AccessResult<RecordId> {
+            let record_id = self.insert(record)?;
+            self.inserted_table_ids.push(table_id);
             Ok(record_id)
         }
 
@@ -192,6 +212,79 @@ mod tests {
                 record_id: RecordId::new(0, 0)
             }
         );
+    }
+
+    #[test]
+    fn execute_insert_row_encodes_values_for_the_target_relation() {
+        let mut executor = AccessMethodExecutor::new(MockAccessMethod::new());
+        let schema = users_schema();
+
+        let result = executor
+            .execute(ExecutionPlan::InsertRow {
+                schema: schema.clone(),
+                values: vec![Value::Int64(7)],
+            })
+            .expect("failed to execute insert row plan");
+
+        assert_eq!(
+            result,
+            ExecutionOutput::Inserted {
+                record_id: RecordId::new(0, 0)
+            }
+        );
+        assert_eq!(
+            executor.access_method().inserted_table_ids,
+            vec![schema.table_id()]
+        );
+        assert_eq!(
+            decode_row(&schema, &executor.access_method().records[0].1)
+                .expect("failed to decode inserted row"),
+            vec![Value::Int64(7)]
+        );
+    }
+
+    #[test]
+    fn execute_insert_row_rechecks_not_null_constraints() {
+        let mut executor = AccessMethodExecutor::new(MockAccessMethod::new());
+
+        let result = executor.execute(ExecutionPlan::InsertRow {
+            schema: users_schema(),
+            values: vec![Value::Null],
+        });
+
+        assert_eq!(
+            result,
+            Err(crate::cli::executor::ExecutorError::RowCodec(
+                RowCodecError::NotNullViolation {
+                    column_index: 0,
+                    column_name: "id".to_owned(),
+                }
+            ))
+        );
+        assert!(executor.access_method().records.is_empty());
+    }
+
+    #[test]
+    fn execute_insert_row_rechecks_value_types() {
+        let mut executor = AccessMethodExecutor::new(MockAccessMethod::new());
+
+        let result = executor.execute(ExecutionPlan::InsertRow {
+            schema: users_schema(),
+            values: vec![Value::Text("7".to_owned())],
+        });
+
+        assert_eq!(
+            result,
+            Err(crate::cli::executor::ExecutorError::RowCodec(
+                RowCodecError::TypeMismatch {
+                    column_index: 0,
+                    column_name: "id".to_owned(),
+                    expected: ColumnType::Int64,
+                    actual: ColumnType::Text,
+                }
+            ))
+        );
+        assert!(executor.access_method().records.is_empty());
     }
 
     #[test]
