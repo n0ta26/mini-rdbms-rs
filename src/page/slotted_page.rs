@@ -187,6 +187,10 @@ impl PageManager for SlottedPageManager {
         Ok(header.free_end as usize - header.free_start as usize)
     }
 
+    fn slot_count(&self, page: &[u8]) -> PageResult<SlotId> {
+        Ok(self.read_header(page)?.slot_count)
+    }
+
     fn insert_record(&self, page: &mut [u8], record: &[u8]) -> PageResult<SlotId> {
         self.validate_page_size(page)?;
 
@@ -416,6 +420,21 @@ mod tests {
         let page_type = manager.page_type(&page).expect("failed to read page type");
 
         assert_eq!(page_type, PageType::TableLeaf);
+    }
+
+    #[test]
+    fn slot_count_returns_inserted_slot_count() {
+        let manager = SlottedPageManager::new();
+        let mut page = initialized_table_leaf_page();
+
+        manager
+            .insert_record(&mut page, b"first")
+            .expect("failed to insert first record");
+        manager
+            .insert_record(&mut page, b"second")
+            .expect("failed to insert second record");
+
+        assert_eq!(manager.slot_count(&page).expect("failed to count slots"), 2);
     }
 
     #[test]
