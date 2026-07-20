@@ -1,0 +1,83 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish Linux x86_64 release
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
+
+    env:
+      BINARY_NAME: mini-rdbms-rs
+      TARGET: x86_64-unknown-linux-gnu
+
+    steps:
+      - name: Checkout tagged source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Validate release version
+        run: |
+          if [[ ! "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Release tag must use the v<major>.<minor>.<patch> format." >&2
+            exit 1
+          fi
+
+          package_version="$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)"
+          if [[ "${GITHUB_REF_NAME}" != "v${package_version}" ]]; then
+            echo "Release tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${package_version}." >&2
+            exit 1
+          fi
+
+      - name: Install Rust target
+        run: rustup target add "${TARGET}"
+
+      - name: Show Rust versions
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Build release binary
+        run: cargo build --release --locked --target "${TARGET}"
+
+      - name: Package release assets
+        run: |
+          package_name="${BINARY_NAME}-${GITHUB_REF_NAME}-${TARGET}"
+          package_dir="dist/${package_name}"
+
+          mkdir -p "${package_dir}"
+          install -m 755 "target/${TARGET}/release/${BINARY_NAME}" "${package_dir}/${BINARY_NAME}"
+          cp README.md LICENSE "${package_dir}/"
+
+          tar -C dist -czf "dist/${package_name}.tar.gz" "${package_name}"
+          cd dist
+          sha256sum "${package_name}.tar.gz" > "${package_name}.tar.gz.sha256"
+          sha256sum --check "${package_name}.tar.gz.sha256"
+          tar -tzf "${package_name}.tar.gz"
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" dist/*.tar.gz dist/*.sha256 \
+              --repo "${GITHUB_REPOSITORY}" \
+              --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" dist/*.tar.gz dist/*.sha256 \
+              --repo "${GITHUB_REPOSITORY}" \
+              --verify-tag \
+              --generate-notes \
+              --title "${GITHUB_REF_NAME}"
+          fi
