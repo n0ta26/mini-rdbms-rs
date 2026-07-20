@@ -35,6 +35,11 @@ where
 {
     fn execute(&mut self, plan: ExecutionPlan) -> ExecutorResult<ExecutionOutput> {
         match plan {
+            ExecutionPlan::CreateTable { schema } => {
+                let table_id = schema.table_id();
+                self.access_method.create_table(&schema)?;
+                Ok(ExecutionOutput::CreatedTable { table_id })
+            }
             ExecutionPlan::Insert { record } => {
                 let record_id = self.access_method.insert(&record)?;
                 Ok(ExecutionOutput::Inserted { record_id })
@@ -55,11 +60,13 @@ where
 mod tests {
     use super::*;
     use crate::access::{AccessError, RecordId};
+    use crate::catalog::{ColumnSchema, ColumnType, TableSchema, TableStorageDescriptor};
 
     #[derive(Debug, Default)]
     struct MockAccessMethod {
         next_slot_id: u16,
         records: Vec<(RecordId, Vec<u8>)>,
+        tables: Vec<TableSchema>,
     }
 
     impl MockAccessMethod {
@@ -69,6 +76,24 @@ mod tests {
     }
 
     impl AccessMethod for MockAccessMethod {
+        fn create_table(
+            &mut self,
+            schema: &TableSchema,
+        ) -> crate::access::AccessResult<TableStorageDescriptor> {
+            if self
+                .tables
+                .iter()
+                .any(|table| table.table_name() == schema.table_name())
+            {
+                return Err(AccessError::DuplicateTableName {
+                    table_name: schema.table_name().to_owned(),
+                });
+            }
+
+            self.tables.push(schema.clone());
+            Ok(TableStorageDescriptor::new(schema.table_id(), 0))
+        }
+
         fn insert(&mut self, record: &[u8]) -> crate::access::AccessResult<RecordId> {
             let record_id = RecordId::new(0, self.next_slot_id);
             self.next_slot_id += 1;
@@ -100,6 +125,55 @@ mod tests {
 
             Ok(())
         }
+    }
+
+    fn users_schema() -> TableSchema {
+        TableSchema::new(
+            10,
+            "users",
+            vec![ColumnSchema::new(1, "id", ColumnType::Int64, false, None)],
+        )
+        .expect("schema should be valid")
+    }
+
+    #[test]
+    fn execute_create_table_returns_created_table_id() {
+        let mut executor = AccessMethodExecutor::new(MockAccessMethod::new());
+        let schema = users_schema();
+
+        let result = executor
+            .execute(ExecutionPlan::CreateTable {
+                schema: schema.clone(),
+            })
+            .expect("failed to execute create table plan");
+
+        assert_eq!(
+            result,
+            ExecutionOutput::CreatedTable {
+                table_id: schema.table_id()
+            }
+        );
+        assert_eq!(executor.access_method().tables, vec![schema]);
+    }
+
+    #[test]
+    fn execute_create_table_maps_duplicate_name_error() {
+        let mut executor = AccessMethodExecutor::new(MockAccessMethod::new());
+        let schema = users_schema();
+        executor
+            .execute(ExecutionPlan::CreateTable {
+                schema: schema.clone(),
+            })
+            .expect("failed to execute initial create table plan");
+
+        let result = executor.execute(ExecutionPlan::CreateTable { schema });
+
+        assert_eq!(
+            result,
+            Err(crate::cli::executor::ExecutorError::DuplicateTableName {
+                table_name: "users".to_owned()
+            })
+        );
     }
 
     #[test]

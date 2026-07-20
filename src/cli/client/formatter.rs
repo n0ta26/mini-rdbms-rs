@@ -7,6 +7,9 @@ use crate::page::PageError;
 
 pub fn format_execution_output(output: &ExecutionOutput) -> String {
     match output {
+        ExecutionOutput::CreatedTable { table_id } => {
+            format!("OK: created table_id={}", table_id.value())
+        }
         ExecutionOutput::Inserted { record_id } => {
             format!(
                 "OK: inserted record_id=({}, {})",
@@ -91,6 +94,9 @@ pub fn format_executor_error(error: &ExecutorError) -> String {
         ExecutorError::Access(error) => {
             format!("Execution error: {}", format_access_error(error))
         }
+        ExecutorError::DuplicateTableName { table_name } => {
+            format!("Execution error: table already exists: {table_name}")
+        }
     }
 }
 
@@ -111,6 +117,9 @@ fn format_access_error(error: &AccessError) -> String {
         }
         AccessError::TableNotFound { table_id } => {
             format!("table storage not found: table_id={}", table_id.value())
+        }
+        AccessError::DuplicateTableName { table_name } => {
+            format!("table already exists: {table_name}")
         }
         AccessError::RecordNotInTable {
             table_id,
@@ -169,7 +178,28 @@ fn format_page_error(error: &PageError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::TableId;
     use crate::cli::binder::BinderError;
+
+    #[test]
+    fn formats_created_table_output() {
+        assert_eq!(
+            format_execution_output(&ExecutionOutput::CreatedTable {
+                table_id: TableId::new(42)
+            }),
+            "OK: created table_id=42"
+        );
+    }
+
+    #[test]
+    fn formats_duplicate_table_name_error() {
+        assert_eq!(
+            format_executor_error(&ExecutorError::DuplicateTableName {
+                table_name: "users".to_owned()
+            }),
+            "Execution error: table already exists: users"
+        );
+    }
 
     #[test]
     fn formats_binding_errors_as_planner_errors() {
