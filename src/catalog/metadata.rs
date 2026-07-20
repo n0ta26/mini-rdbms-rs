@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use crate::catalog::{CatalogError, CatalogResult, ColumnType};
+use crate::disk::PageId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TableId(u64);
@@ -18,6 +19,52 @@ impl TableId {
 impl From<u64> for TableId {
     fn from(value: u64) -> Self {
         Self::new(value)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableStorageDescriptor {
+    table_id: TableId,
+    root_page_id: PageId,
+    page_ids: Vec<PageId>,
+}
+
+impl TableStorageDescriptor {
+    pub fn new(table_id: impl Into<TableId>, root_page_id: PageId) -> Self {
+        Self {
+            table_id: table_id.into(),
+            root_page_id,
+            page_ids: vec![root_page_id],
+        }
+    }
+
+    pub const fn table_id(&self) -> TableId {
+        self.table_id
+    }
+
+    pub const fn root_page_id(&self) -> PageId {
+        self.root_page_id
+    }
+
+    pub fn page_ids(&self) -> &[PageId] {
+        &self.page_ids
+    }
+
+    /// Adds an allocated page to this table.
+    ///
+    /// Returns `true` when the page was newly registered and `false` when the
+    /// descriptor already contained it.
+    pub fn add_page(&mut self, page_id: PageId) -> bool {
+        if self.page_ids.contains(&page_id) {
+            return false;
+        }
+
+        self.page_ids.push(page_id);
+        true
+    }
+
+    pub fn contains_page(&self, page_id: PageId) -> bool {
+        self.page_ids.contains(&page_id)
     }
 }
 
@@ -209,6 +256,27 @@ mod tests {
         assert_eq!(column.data_type(), ColumnType::Text);
         assert!(column.nullable());
         assert_eq!(column.default_expr(), Some("'anonymous'"));
+    }
+
+    #[test]
+    fn creates_table_storage_descriptor_with_root_page() {
+        let descriptor = TableStorageDescriptor::new(TableId::new(10), 42);
+
+        assert_eq!(descriptor.table_id(), TableId::new(10));
+        assert_eq!(descriptor.root_page_id(), 42);
+        assert_eq!(descriptor.page_ids(), &[42]);
+        assert!(descriptor.contains_page(42));
+    }
+
+    #[test]
+    fn adds_each_table_page_once() {
+        let mut descriptor = TableStorageDescriptor::new(10, 42);
+
+        assert!(descriptor.add_page(43));
+        assert!(!descriptor.add_page(43));
+        assert!(!descriptor.add_page(42));
+
+        assert_eq!(descriptor.page_ids(), &[42, 43]);
     }
 
     #[test]
