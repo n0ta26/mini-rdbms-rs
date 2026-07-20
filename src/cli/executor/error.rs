@@ -1,11 +1,23 @@
 use crate::access::AccessError;
+use crate::catalog::{ColumnType, TableId};
 use crate::storage::RowCodecError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExecutorError {
     Access(AccessError),
-    DuplicateTableName { table_name: String },
+    DuplicateTableName {
+        table_name: String,
+    },
     RowCodec(RowCodecError),
+    ColumnNotFound {
+        table_id: TableId,
+        column_id: u64,
+    },
+    PredicateTypeMismatch {
+        column_id: u64,
+        expected: ColumnType,
+        actual: ColumnType,
+    },
 }
 
 pub type ExecutorResult<T> = Result<T, ExecutorError>;

@@ -100,6 +100,22 @@ pub fn format_executor_error(error: &ExecutorError) -> String {
         ExecutorError::RowCodec(error) => {
             format!("Execution error: row encoding failed: {error}")
         }
+        ExecutorError::ColumnNotFound {
+            table_id,
+            column_id,
+        } => format!(
+            "Execution error: column not found: table_id={}, column_id={column_id}",
+            table_id.value()
+        ),
+        ExecutorError::PredicateTypeMismatch {
+            column_id,
+            expected,
+            actual,
+        } => format!(
+            "Execution error: predicate type mismatch for column_id={column_id}: expected={}, actual={}",
+            format_column_type(*expected),
+            format_column_type(*actual)
+        ),
     }
 }
 
@@ -213,6 +229,25 @@ mod tests {
                 column_name: "name".to_owned(),
             })),
             "Execution error: row encoding failed: NULL is not allowed for column 1 (name)"
+        );
+    }
+
+    #[test]
+    fn formats_equality_filter_errors() {
+        assert_eq!(
+            format_executor_error(&ExecutorError::ColumnNotFound {
+                table_id: TableId::new(10),
+                column_id: 99,
+            }),
+            "Execution error: column not found: table_id=10, column_id=99"
+        );
+        assert_eq!(
+            format_executor_error(&ExecutorError::PredicateTypeMismatch {
+                column_id: 4,
+                expected: ColumnType::Int64,
+                actual: ColumnType::Bool,
+            }),
+            "Execution error: predicate type mismatch for column_id=4: expected=INT64, actual=BOOL"
         );
     }
 
