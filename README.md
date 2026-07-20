@@ -189,6 +189,31 @@ cargo test
 
 The integration tests cover the SQL pipeline through persistent storage, including reopening the database and catalog.
 
+## Releases
+
+Pushing a tag in the `v<major>.<minor>.<patch>` format starts the GitHub Actions release workflow. The tag version must match the package version in `Cargo.toml`.
+
+For example, after updating `Cargo.toml` to version `0.1.0` and merging the release commit into `main`:
+
+```bash
+git switch main
+git pull --ff-only origin main
+git tag -a v0.1.0 -m "Release v0.1.0"
+git push origin v0.1.0
+```
+
+The workflow builds the tagged source with `cargo build --release --locked` for `x86_64-unknown-linux-gnu`, then creates a GitHub Release with generated release notes. The Release assets contain:
+
+- `mini-rdbms-rs-<tag>-x86_64-unknown-linux-gnu.tar.gz`, including the executable, README, and license
+- A matching `.sha256` checksum file
+
+Verify and extract a downloaded release from the directory containing both files:
+
+```bash
+sha256sum --check mini-rdbms-rs-v0.1.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+tar -xzf mini-rdbms-rs-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
+```
+
 ## Project Layout
 
 ```text
