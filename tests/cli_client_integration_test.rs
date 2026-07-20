@@ -1,10 +1,11 @@
-use mini_rdbms_rs::access::{BufferPoolPageAccessor, HeapAccessMethod};
+use mini_rdbms_rs::access::{BufferPoolPageAccessor, HeapAccessMethod, RelationHeapAccessMethod};
 use mini_rdbms_rs::buffer::LruBufferManager;
-use mini_rdbms_rs::cli::client::{Client, PipelineSqlProcessor, ReplIo};
+use mini_rdbms_rs::catalog::SystemCatalogStore;
+use mini_rdbms_rs::cli::client::{Client, PipelineSqlProcessor, RelationSqlProcessor, ReplIo};
 use mini_rdbms_rs::cli::executor::AccessMethodExecutor;
 use mini_rdbms_rs::cli::optimizer::RuleBasedOptimizer;
 use mini_rdbms_rs::cli::parser::SubsetSqlParser;
-use mini_rdbms_rs::cli::planner::QueryPlanner;
+use mini_rdbms_rs::cli::planner::{QueryPlanner, RelationQueryPlanner};
 use mini_rdbms_rs::disk::{PageId, StorageDiskManager};
 use mini_rdbms_rs::page::SlottedPageManager;
 use mini_rdbms_rs::storage::FileStorage;
@@ -21,6 +22,17 @@ type TestExecutor = AccessMethodExecutor<TestAccessMethod>;
 type TestPlanner = QueryPlanner<RuleBasedOptimizer>;
 type TestProcessor = PipelineSqlProcessor<SubsetSqlParser, TestPlanner, TestExecutor>;
 type TestClient = Client<TestProcessor, ScriptedIo>;
+type TestCatalog = SystemCatalogStore<FileStorage>;
+type TestRelationAccessMethod = RelationHeapAccessMethod<
+    BufferPoolPageAccessor<TestBufferManager>,
+    SlottedPageManager,
+    TestCatalog,
+>;
+type TestRelationExecutor = AccessMethodExecutor<TestRelationAccessMethod>;
+type TestRelationPlanner = RelationQueryPlanner<RuleBasedOptimizer>;
+type TestRelationProcessor =
+    RelationSqlProcessor<SubsetSqlParser, TestRelationPlanner, TestRelationExecutor>;
+type TestRelationClient = Client<TestRelationProcessor, ScriptedIo>;
 
 #[derive(Default)]
 struct ScriptedIo {
@@ -75,6 +87,33 @@ fn create_client(
     let io = ScriptedIo::new(inputs);
 
     Client::new(parser, planner, executor, io)
+}
+
+fn create_relation_client(
+    user_path: &Path,
+    catalog_path: &Path,
+    page_size: usize,
+    capacity: usize,
+    inputs: &[&str],
+) -> TestRelationClient {
+    let storage = FileStorage::open(user_path).expect("failed to open user storage");
+    let disk_manager = StorageDiskManager::with_page_size(storage, page_size)
+        .expect("failed to create disk manager");
+    let buffer_manager =
+        LruBufferManager::new(disk_manager, capacity).expect("failed to create buffer manager");
+    let page_accessor = BufferPoolPageAccessor::new(buffer_manager, page_size);
+    let catalog_storage = FileStorage::open(catalog_path).expect("failed to open catalog storage");
+    let catalog = SystemCatalogStore::open(catalog_storage).expect("failed to open system catalog");
+    let access_method =
+        RelationHeapAccessMethod::new(page_accessor, SlottedPageManager::new(), catalog);
+
+    let processor = RelationSqlProcessor::new(
+        SubsetSqlParser::new(),
+        RelationQueryPlanner::new(RuleBasedOptimizer),
+        AccessMethodExecutor::new(access_method),
+    );
+
+    Client::with_processor(processor, ScriptedIo::new(inputs))
 }
 
 #[test]
@@ -144,4 +183,78 @@ fn repl_continues_after_parse_plan_and_execute_errors() {
     assert_eq!(io.outputs[7], "OK: inserted record_id=(0, 0)");
     assert_eq!(io.outputs[8], "mini-rdbms> ");
     assert_eq!(io.outputs[9], "bye.");
+}
+
+#[test]
+fn repl_runs_column_workflow_and_restores_filtered_rows_after_restart() {
+    let user_file = TestFile::new("repl_column_workflow_user_storage");
+    let catalog_file = TestFile::new("repl_column_workflow_catalog_storage");
+
+    {
+        let mut client = create_relation_client(
+            user_file.path(),
+            catalog_file.path(),
+            256,
+            8,
+            &[
+                "CREATE TABLE accounts (id INT64 NOT NULL, name TEXT NOT NULL, enabled BOOL NOT NULL)",
+                "INSERT INTO accounts VALUES (1, 'Alice', TRUE)",
+                "INSERT INTO accounts VALUES (2, 'Bob', FALSE)",
+                "INSERT INTO accounts VALUES (3, 'Carol', TRUE)",
+                "SELECT name, id FROM accounts WHERE enabled = TRUE",
+                "DELETE FROM accounts WHERE enabled = FALSE",
+                ".exit",
+            ],
+        );
+
+        client.run().expect("failed to run initial client");
+        let io = client.into_io();
+
+        assert_eq!(
+            io.outputs,
+            vec![
+                "mini-rdbms> ",
+                "OK: created table_id=1",
+                "mini-rdbms> ",
+                "OK: inserted record_id=(0, 0)",
+                "mini-rdbms> ",
+                "OK: inserted record_id=(0, 1)",
+                "mini-rdbms> ",
+                "OK: inserted record_id=(0, 2)",
+                "mini-rdbms> ",
+                "OK: selected columns=[name, id] rows=[['Alice', 1], ['Carol', 3]]",
+                "mini-rdbms> ",
+                "OK: deleted affected_rows=1",
+                "mini-rdbms> ",
+                "bye.",
+            ]
+        );
+    }
+
+    let mut reopened = create_relation_client(
+        user_file.path(),
+        catalog_file.path(),
+        256,
+        8,
+        &[
+            "SELECT id, name FROM accounts WHERE enabled = TRUE",
+            "SELECT id FROM accounts WHERE enabled = FALSE",
+            "quit",
+        ],
+    );
+
+    reopened.run().expect("failed to run reopened client");
+    let io = reopened.into_io();
+
+    assert_eq!(
+        io.outputs,
+        vec![
+            "mini-rdbms> ",
+            "OK: selected columns=[id, name] rows=[[1, 'Alice'], [3, 'Carol']]",
+            "mini-rdbms> ",
+            "OK: selected columns=[id] rows=[]",
+            "mini-rdbms> ",
+            "bye.",
+        ]
+    );
 }
