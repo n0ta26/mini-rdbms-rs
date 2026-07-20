@@ -1,105 +1,110 @@
 # mini-rdbms-rs
-`mini-rdbms-rs` is a small relational database management system written in Rust.
 
-This project is created for learning how an RDBMS works internally, including storage management, buffer management, SQL parsing, query execution, and transaction control.
+`mini-rdbms-rs` is a small relational database management system written in Rust. It is an educational project for learning how SQL processing, catalogs, query execution, buffer management, pages, and persistent storage fit together inside an RDBMS.
 
-## Concept
-The goal of this project is not to build a production-ready database, but to understand the internal architecture of an RDBMS by implementing each component step by step.
+The project implements an interactive SQL client and persists both table rows and catalog metadata. It is intentionally small and is not intended for production use.
 
-Modern relational databases such as SQLite, PostgreSQL, and MySQL contain many sophisticated mechanisms.  
+## Features
 
-This project aims to implement a simplified version of those mechanisms with a clean and understandable design.
+- Interactive SQL REPL
+- A focused SQL subset for creating tables and inserting, selecting, and deleting rows
+- Typed columns with `INT64`, `BOOL`, `TEXT`, and `BYTES`
+- Schema binding, type checking, logical planning, rule-based optimization, and execution
+- Heap-organized table storage backed by fixed-size slotted pages
+- LRU buffer management
+- Persistent user data and system catalog files
+- Unit, integration, and documentation tests run by CI
 
-## Target Archtecture
-This project will gradually implement the following components:
+## Architecture
+
+SQL entered in the CLI passes through the complete query pipeline before reaching storage:
 
 ```text
-SQL Client / CLI
+Interactive CLI
       |
       v
-SQL Parser
+Lexer / SQL Parser
       |
       v
-Planner / Optimizer
+Binder / Type Checker <---- System Catalog
+      |
+      v
+Logical Planner / Optimizer
       |
       v
 Executor
       |
       v
-Access Method
+Relation / Heap Access Method
       |
       v
-Buffer Manager
+LRU Buffer Manager
       |
       v
-Disk / Storage Manager
+Slotted Pages / File Storage
 ```
 
-## Development Policy
+The implementation was developed from the storage layer upward so that the responsibilities and dependencies of each layer remain explicit.
 
-This project will be developed from the bottom layer upward.
+## Quick Start
 
-The implementation starts with the lowest-level components, such as the disk/storage manager, and gradually builds higher-level components such as the buffer manager, access methods, query executor, SQL parser, and interactive CLI.
+### Prerequisites
 
-This bottom-up approach is intended to help understand how each RDBMS component depends on the layers below it.
+- A current stable Rust toolchain with Cargo
+- Git, if you are cloning the repository
+
+Clone the repository and start the CLI:
+
+```bash
+git clone https://github.com/n0ta26/mini-rdbms-rs.git
+cd mini-rdbms-rs
+cargo run
+```
+
+The prompt appears when the database is ready:
 
 ```text
-SQL Client / CLI
-      ^
-      |
-SQL Parser
-      ^
-      |
-Planner / Optimizer
-      ^
-      |
-Executor
-      ^
-      |
-Access Method
-      ^
-      |
-Buffer Manager
-      ^
-      |
-Disk / Storage Manager
+mini-rdbms>
 ```
 
-## Motivation
+Enter one SQL statement per line. A trailing semicolon is optional. Use `.exit`, `quit`, or end-of-file to close the client.
 
-This project is developed as a personal learning project alongside my main work.
+### Dev Container or Docker Compose
 
-Because of that, the development pace may be gradual, and features will be implemented step by step as time allows.
+The repository includes a Dev Container configuration backed by Docker Compose. In Visual Studio Code, install the Dev Containers extension and reopen the repository in the container.
 
-The main motivation is to deepen my understanding of RDBMS internals by implementing each component from scratch.
+You can also run the application directly with Docker Compose:
 
-## Development Environment
+```bash
+docker compose run --rm app cargo run
+```
 
-This project uses Docker Compose and Dev Containers to provide a reproducible Rust development environment.
+## Development
 
-The main tools are:
+Run the same checks used by CI from the repository root:
 
-- Rust
-- Cargo
-- Docker Compose
-- Dev Containers
-- Visual Studio Code
+```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo build
+cargo test
+```
 
-Rust and Cargo are installed inside the development container, so the host machine does not need to manage the Rust toolchain directly.
+The integration tests cover the SQL pipeline through persistent storage, including reopening the database and catalog.
 
-Docker Compose is used to define the local development services, and Dev Containers are used to open the project as a consistent workspace in Visual Studio Code.
+## Project Layout
 
-## CI/CD
+```text
+src/
+├── access/    # Heap and relation access methods
+├── buffer/    # Buffer frames and LRU buffer manager
+├── catalog/   # Schemas and persistent system catalog
+├── cli/       # REPL, parser, binder, planner, optimizer, and executor
+├── disk/      # Page-oriented disk manager
+├── page/      # Slotted-page implementation
+└── storage/   # File storage and typed row encoding
+```
 
-This project uses GitHub Actions for CI/CD.
+## License
 
-GitHub Actions will be used to automate checks such as formatting, linting, building, and testing.
-
-The initial CI workflow will focus on verifying the Rust project with Cargo commands.
-
-Planned checks include:
-
-- `cargo fmt`
-- `cargo clippy`
-- `cargo build`
-- `cargo test`
+This project is licensed under the [MIT License](LICENSE).
