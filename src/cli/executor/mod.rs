@@ -6,6 +6,6 @@ mod result;
 
 pub use access_method_executor::{AccessMethodExecutor, Executor};
 pub use error::{ExecutorError, ExecutorResult};
-pub use operator::{ExecutionRow, FilterEq, RowOperator, SeqScan};
+pub use operator::{DeleteRows, ExecutionRow, FilterEq, Projection, RowOperator, SeqScan};
 pub use plan::ExecutionPlan;
 pub use result::ExecutionOutput;

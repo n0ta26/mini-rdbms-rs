@@ -20,6 +20,9 @@ pub fn format_execution_output(output: &ExecutionOutput) -> String {
         ExecutionOutput::Selected { record } => {
             format!("OK: selected record={}", format_record(record))
         }
+        ExecutionOutput::SelectedRows { rows, .. } => {
+            format!("OK: selected rows={rows:?}")
+        }
         ExecutionOutput::Deleted { affected_rows } => {
             format!("OK: deleted affected_rows={affected_rows}")
         }
