@@ -40,6 +40,21 @@ pub enum PlannerError {
         page_id: u64,
         slot_id: u64,
     },
+    UnsupportedColumnType {
+        table_name: String,
+        column_name: String,
+        type_name: String,
+    },
+    IntegerOutOfRange {
+        value: u64,
+    },
+    InvalidTextLiteral,
+    InvalidSchema {
+        message: String,
+    },
+    InvalidPlan {
+        message: String,
+    },
 }
 
 impl From<BinderError> for PlannerError {

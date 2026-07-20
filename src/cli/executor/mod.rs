@@ -4,8 +4,8 @@ mod operator;
 mod plan;
 mod result;
 
-pub use access_method_executor::{AccessMethodExecutor, Executor};
+pub use access_method_executor::{AccessMethodExecutor, CatalogExecutor, Executor};
 pub use error::{ExecutorError, ExecutorResult};
 pub use operator::{DeleteRows, ExecutionRow, FilterEq, Projection, RowOperator, SeqScan};
-pub use plan::ExecutionPlan;
+pub use plan::{EqualityFilter, ExecutionPlan};
 pub use result::ExecutionOutput;

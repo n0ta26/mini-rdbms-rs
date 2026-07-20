@@ -1,9 +1,18 @@
-use crate::access::AccessMethod;
-use crate::cli::executor::{ExecutionOutput, ExecutionPlan, ExecutorResult};
+use crate::access::{AccessMethod, PageAccessor, RelationHeapAccessMethod};
+use crate::catalog::{Catalog, CatalogRepository, TableStorageRegistry};
+use crate::cli::executor::{
+    DeleteRows, ExecutionOutput, ExecutionPlan, ExecutorError, ExecutorResult, FilterEq,
+    Projection, SeqScan,
+};
+use crate::page::PageManager;
 use crate::storage::encode_row;
 
 pub trait Executor {
     fn execute(&mut self, plan: ExecutionPlan) -> ExecutorResult<ExecutionOutput>;
+}
+
+pub trait CatalogExecutor: Executor {
+    fn load_catalog(&self) -> ExecutorResult<Catalog>;
 }
 
 pub struct AccessMethodExecutor<A>
@@ -54,11 +63,59 @@ where
                 let record = self.access_method.read(record_id)?;
                 Ok(ExecutionOutput::Selected { record })
             }
+            ExecutionPlan::SelectRows {
+                schema,
+                projection_column_ids,
+                filter,
+            } => {
+                let scan = SeqScan::new(&self.access_method, schema)?;
+
+                match filter {
+                    Some(filter) => Projection::new(
+                        FilterEq::new(scan, filter.column_id, filter.value)?,
+                        projection_column_ids,
+                    )?
+                    .execute(),
+                    None => Projection::new(scan, projection_column_ids)?.execute(),
+                }
+            }
             ExecutionPlan::DeleteById { record_id } => {
                 self.access_method.delete(record_id)?;
                 Ok(ExecutionOutput::Deleted { affected_rows: 1 })
             }
+            ExecutionPlan::DeleteMatchingRows { schema, filter } => {
+                let record_ids = FilterEq::new(
+                    SeqScan::new(&self.access_method, schema.clone())?,
+                    filter.column_id,
+                    filter.value,
+                )?
+                .map(|result| result.map(|row| row.record_id()))
+                .collect::<ExecutorResult<Vec<_>>>()?;
+
+                DeleteRows::new(schema.table_id(), record_ids).execute(&mut self.access_method)
+            }
         }
+    }
+}
+
+impl<A, P, R> CatalogExecutor for AccessMethodExecutor<RelationHeapAccessMethod<A, P, R>>
+where
+    A: PageAccessor,
+    P: PageManager,
+    R: CatalogRepository + TableStorageRegistry,
+{
+    fn load_catalog(&self) -> ExecutorResult<Catalog> {
+        let tables = self
+            .access_method
+            .storage_registry()
+            .load_all_tables()
+            .map_err(|error| ExecutorError::Catalog {
+                message: error.to_string(),
+            })?;
+
+        Catalog::from_tables(tables).map_err(|error| ExecutorError::Catalog {
+            message: error.to_string(),
+        })
     }
 }
 

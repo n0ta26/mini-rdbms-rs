@@ -92,6 +92,25 @@ pub fn format_planner_error(error: &PlannerError) -> String {
         PlannerError::InvalidRecordIdLiteral { page_id, slot_id } => {
             format!("Plan error: invalid record_id literal ({page_id}, {slot_id})")
         }
+        PlannerError::UnsupportedColumnType {
+            table_name,
+            column_name,
+            type_name,
+        } => format!(
+            "Plan error: unsupported column type in table {table_name}, column {column_name}: {type_name}"
+        ),
+        PlannerError::IntegerOutOfRange { value } => {
+            format!("Plan error: integer literal is out of INT64 range: {value}")
+        }
+        PlannerError::InvalidTextLiteral => {
+            "Plan error: text literal is not valid UTF-8".to_owned()
+        }
+        PlannerError::InvalidSchema { message } => {
+            format!("Plan error: invalid schema: {message}")
+        }
+        PlannerError::InvalidPlan { message } => {
+            format!("Plan error: invalid logical plan: {message}")
+        }
     }
 }
 
@@ -131,6 +150,9 @@ pub fn format_executor_error(error: &ExecutorError) -> String {
             format_column_type(*expected),
             format_column_type(*actual)
         ),
+        ExecutorError::Catalog { message } => {
+            format!("Execution error: catalog access failed: {message}")
+        }
     }
 }
 
