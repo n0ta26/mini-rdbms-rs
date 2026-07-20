@@ -3,7 +3,10 @@ use crate::access::heap::{
     read_record,
 };
 use crate::access::{AccessError, AccessMethod, AccessResult, PageAccessor, RecordId, TableScan};
-use crate::catalog::{TableId, TableStorageDescriptor, TableStorageRegistry};
+use crate::catalog::{
+    CatalogError, CatalogRepository, CatalogRepositoryError, TableId, TableSchema,
+    TableStorageDescriptor, TableStorageRegistry,
+};
 use crate::page::PageManager;
 
 /// Heap access adapter that resolves each relation through table storage metadata.
@@ -11,7 +14,7 @@ pub struct RelationHeapAccessMethod<A, P, R>
 where
     A: PageAccessor,
     P: PageManager,
-    R: TableStorageRegistry,
+    R: CatalogRepository + TableStorageRegistry,
 {
     page_accessor: A,
     page_manager: P,
@@ -22,7 +25,7 @@ impl<A, P, R> RelationHeapAccessMethod<A, P, R>
 where
     A: PageAccessor,
     P: PageManager,
-    R: TableStorageRegistry,
+    R: CatalogRepository + TableStorageRegistry,
 {
     pub fn new(page_accessor: A, page_manager: P, storage_registry: R) -> Self {
         Self {
@@ -64,6 +67,18 @@ where
             })
     }
 
+    fn map_catalog_error(table_id: TableId, error: CatalogRepositoryError) -> AccessError {
+        match error {
+            CatalogRepositoryError::InvalidSchema(CatalogError::DuplicateTableName {
+                table_name,
+            }) => AccessError::DuplicateTableName { table_name },
+            error => AccessError::TableStorage {
+                table_id,
+                message: error.to_string(),
+            },
+        }
+    }
+
     fn ensure_record_belongs_to(
         descriptor: &TableStorageDescriptor,
         record_id: RecordId,
@@ -83,8 +98,34 @@ impl<A, P, R> AccessMethod for RelationHeapAccessMethod<A, P, R>
 where
     A: PageAccessor,
     P: PageManager,
-    R: TableStorageRegistry,
+    R: CatalogRepository + TableStorageRegistry,
 {
+    fn create_table(&mut self, schema: &TableSchema) -> AccessResult<TableStorageDescriptor> {
+        let table_id = schema.table_id();
+        let existing = self
+            .storage_registry
+            .find_table_by_name(schema.table_name())
+            .map_err(|error| Self::map_catalog_error(table_id, error))?;
+
+        if existing.is_some() {
+            return Err(AccessError::DuplicateTableName {
+                table_name: schema.table_name().to_owned(),
+            });
+        }
+
+        // Allocate and initialize the root before publishing either metadata entry.
+        // A catalog failure may leave an unreachable page, but never a table with a
+        // missing descriptor.
+        let root_page_id = allocate_table_leaf_page(&mut self.page_accessor, &self.page_manager)?;
+        let descriptor = TableStorageDescriptor::new(table_id, root_page_id);
+
+        self.storage_registry
+            .create_table(schema, &descriptor)
+            .map_err(|error| Self::map_catalog_error(table_id, error))?;
+
+        Ok(descriptor)
+    }
+
     fn insert(&mut self, record: &[u8]) -> AccessResult<RecordId> {
         let _ = record;
         Err(AccessError::TableOperationUnsupported {
