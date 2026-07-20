@@ -79,6 +79,103 @@ You can also run the application directly with Docker Compose:
 docker compose run --rm app cargo run
 ```
 
+## CLI Walkthrough
+
+The following session creates a table, writes rows, filters and projects them, deletes one row, and exits:
+
+```text
+$ cargo run
+mini-rdbms> CREATE TABLE accounts (id INT64 NOT NULL, name TEXT NOT NULL, enabled BOOL NOT NULL DEFAULT TRUE, note TEXT);
+OK: created table_id=1
+mini-rdbms> INSERT INTO accounts (id, name) VALUES (1, 'Alice');
+OK: inserted record_id=(0, 0)
+mini-rdbms> INSERT INTO accounts VALUES (2, 'Bob', FALSE, 'trial');
+OK: inserted record_id=(0, 1)
+mini-rdbms> SELECT name, id FROM accounts WHERE enabled = TRUE;
+OK: selected columns=[name, id] rows=[['Alice', 1]]
+mini-rdbms> DELETE FROM accounts WHERE enabled = FALSE;
+OK: deleted affected_rows=1
+mini-rdbms> SELECT id, name FROM accounts;
+OK: selected columns=[id, name] rows=[[1, 'Alice']]
+mini-rdbms> .exit
+bye.
+```
+
+Rows and table definitions remain available after restarting the CLI from the same directory.
+
+## Supported SQL
+
+SQL keywords are case-insensitive. The CLI accepts number, single-quoted text, boolean (`TRUE` / `FALSE`), and `NULL` literals. Escape a single quote inside text by doubling it, for example `'O''Reilly'`.
+
+### `CREATE TABLE`
+
+```sql
+CREATE TABLE table_name (
+    column_name data_type [NOT NULL] [DEFAULT literal],
+    ...
+);
+```
+
+Columns are nullable unless `NOT NULL` is specified. Supported column types are:
+
+| Type | Accepted CLI values |
+| --- | --- |
+| `INT64` | Non-negative integer literals within the signed 64-bit range |
+| `BOOL` | `TRUE` or `FALSE` |
+| `TEXT` | Single-quoted UTF-8 text |
+| `BYTES` | The type can be declared, but byte literals are not currently accepted by the CLI |
+
+`DEFAULT` accepts a literal compatible with the column type. `NULL` can be used only where the resulting value satisfies the column's nullability constraint.
+
+### `INSERT INTO`
+
+```sql
+INSERT INTO table_name VALUES (literal, ...);
+INSERT INTO table_name (column_name, ...) VALUES (literal, ...);
+```
+
+Without a column list, values correspond to all columns in schema order. With a column list, omitted columns use their declared default, or `NULL` when the column is nullable. Omitting a `NOT NULL` column that has no default is an error.
+
+### `SELECT`
+
+```sql
+SELECT column_name, ... FROM table_name;
+SELECT column_name, ... FROM table_name WHERE column_name = literal;
+```
+
+At least one projection column must be named explicitly; `SELECT *` is not supported. `WHERE` is optional and currently supports one equality predicate.
+
+### `DELETE`
+
+```sql
+DELETE FROM table_name WHERE column_name = literal;
+```
+
+`WHERE` is required and currently supports one equality predicate. The result reports the number of deleted rows.
+
+## Persistence
+
+The CLI opens or creates two files in its current working directory:
+
+| File | Contents |
+| --- | --- |
+| `mini-rdbms.db` | Table pages and row data |
+| `mini-rdbms.catalog` | Table schemas and table storage metadata |
+
+Keep the two files together when reusing or moving a database. To start with an empty database, run the CLI from a clean directory or remove both files only after confirming that their data is no longer needed.
+
+The database and catalog paths, page size, and buffer pool capacity are currently fixed by the application rather than CLI options.
+
+## Current Limitations
+
+- Queries operate on one table at a time.
+- Predicates are limited to one equality comparison; compound conditions and other comparison operators are not supported.
+- Wildcard projections, joins, aggregation, grouping, ordering, and limits are not supported.
+- `UPDATE`, `DROP TABLE`, indexes, transactions, concurrent access, and crash recovery are not implemented.
+- The REPL reads one complete statement per line and does not support multi-line SQL input.
+- SQL identifiers cannot be quoted.
+- Byte literals are not exposed through the CLI, although `BYTES` exists in the storage and catalog type system.
+
 ## Development
 
 Run the same checks used by CI from the repository root:
