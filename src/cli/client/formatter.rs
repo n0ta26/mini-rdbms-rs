@@ -109,6 +109,25 @@ fn format_access_error(error: &AccessError) -> String {
         AccessError::InvalidAccessPage { page_id, message } => {
             format!("invalid page access: page_id={page_id}, message={message}")
         }
+        AccessError::TableNotFound { table_id } => {
+            format!("table storage not found: table_id={}", table_id.value())
+        }
+        AccessError::RecordNotInTable {
+            table_id,
+            record_id,
+        } => format!(
+            "record does not belong to table: table_id={}, page_id={}, slot_id={}",
+            table_id.value(),
+            record_id.page_id(),
+            record_id.slot_id()
+        ),
+        AccessError::TableStorage { table_id, message } => format!(
+            "table storage error: table_id={}, message={message}",
+            table_id.value()
+        ),
+        AccessError::TableOperationUnsupported { operation } => {
+            format!("table operation is unsupported: operation={operation}")
+        }
     }
 }
 
