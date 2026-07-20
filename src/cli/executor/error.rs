@@ -18,6 +18,9 @@ pub enum ExecutorError {
         expected: ColumnType,
         actual: ColumnType,
     },
+    Catalog {
+        message: String,
+    },
 }
 
 pub type ExecutorResult<T> = Result<T, ExecutorError>;

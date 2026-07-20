@@ -1,5 +1,5 @@
 use crate::access::AccessError;
-use crate::catalog::ColumnType;
+use crate::catalog::{ColumnType, Value};
 use crate::cli::executor::{ExecutionOutput, ExecutorError};
 use crate::cli::parser::ParserError;
 use crate::cli::planner::PlannerError;
@@ -20,9 +20,21 @@ pub fn format_execution_output(output: &ExecutionOutput) -> String {
         ExecutionOutput::Selected { record } => {
             format!("OK: selected record={}", format_record(record))
         }
-        ExecutionOutput::SelectedRows { rows, .. } => {
-            format!("OK: selected rows={rows:?}")
-        }
+        ExecutionOutput::SelectedRows { columns, rows } => format!(
+            "OK: selected columns=[{}] rows=[{}]",
+            columns
+                .iter()
+                .map(|column| column.name())
+                .collect::<Vec<_>>()
+                .join(", "),
+            rows.iter()
+                .map(|row| format!(
+                    "[{}]",
+                    row.iter().map(format_value).collect::<Vec<_>>().join(", ")
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         ExecutionOutput::Deleted { affected_rows } => {
             format!("OK: deleted affected_rows={affected_rows}")
         }
@@ -80,6 +92,25 @@ pub fn format_planner_error(error: &PlannerError) -> String {
         PlannerError::InvalidRecordIdLiteral { page_id, slot_id } => {
             format!("Plan error: invalid record_id literal ({page_id}, {slot_id})")
         }
+        PlannerError::UnsupportedColumnType {
+            table_name,
+            column_name,
+            type_name,
+        } => format!(
+            "Plan error: unsupported column type in table {table_name}, column {column_name}: {type_name}"
+        ),
+        PlannerError::IntegerOutOfRange { value } => {
+            format!("Plan error: integer literal is out of INT64 range: {value}")
+        }
+        PlannerError::InvalidTextLiteral => {
+            "Plan error: text literal is not valid UTF-8".to_owned()
+        }
+        PlannerError::InvalidSchema { message } => {
+            format!("Plan error: invalid schema: {message}")
+        }
+        PlannerError::InvalidPlan { message } => {
+            format!("Plan error: invalid logical plan: {message}")
+        }
     }
 }
 
@@ -119,6 +150,9 @@ pub fn format_executor_error(error: &ExecutorError) -> String {
             format_column_type(*expected),
             format_column_type(*actual)
         ),
+        ExecutorError::Catalog { message } => {
+            format!("Execution error: catalog access failed: {message}")
+        }
     }
 }
 
@@ -126,6 +160,23 @@ fn format_record(record: &[u8]) -> String {
     match std::str::from_utf8(record) {
         Ok(value) => format!("'{value}'"),
         Err(_) => format!("{record:?}"),
+    }
+}
+
+fn format_value(value: &Value) -> String {
+    match value {
+        Value::Null => "NULL".to_owned(),
+        Value::Int64(value) => value.to_string(),
+        Value::Bool(true) => "TRUE".to_owned(),
+        Value::Bool(false) => "FALSE".to_owned(),
+        Value::Text(value) => format!("'{}'", value.replace('\'', "''")),
+        Value::Bytes(value) => {
+            let hex = value
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            format!("X'{hex}'")
+        }
     }
 }
 
@@ -200,7 +251,7 @@ fn format_page_error(error: &PageError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::TableId;
+    use crate::catalog::{ColumnSchema, TableId};
     use crate::cli::binder::BinderError;
     use crate::storage::RowCodecError;
 
@@ -211,6 +262,50 @@ mod tests {
                 table_id: TableId::new(42)
             }),
             "OK: created table_id=42"
+        );
+    }
+
+    #[test]
+    fn formats_selected_columns_and_typed_rows_in_projection_order() {
+        let output = ExecutionOutput::SelectedRows {
+            columns: vec![
+                ColumnSchema::new(2, "name", ColumnType::Text, false, None),
+                ColumnSchema::new(1, "id", ColumnType::Int64, false, None),
+                ColumnSchema::new(3, "enabled", ColumnType::Bool, false, None),
+                ColumnSchema::new(4, "payload", ColumnType::Bytes, true, None),
+            ],
+            rows: vec![
+                vec![
+                    Value::Text("O'Reilly".to_owned()),
+                    Value::Int64(7),
+                    Value::Bool(true),
+                    Value::Bytes(vec![0, 15, 255]),
+                ],
+                vec![
+                    Value::Text("anonymous".to_owned()),
+                    Value::Int64(8),
+                    Value::Bool(false),
+                    Value::Null,
+                ],
+            ],
+        };
+
+        assert_eq!(
+            format_execution_output(&output),
+            "OK: selected columns=[name, id, enabled, payload] rows=[['O''Reilly', 7, TRUE, X'000fff'], ['anonymous', 8, FALSE, NULL]]"
+        );
+    }
+
+    #[test]
+    fn formats_an_empty_selected_result_deterministically() {
+        let output = ExecutionOutput::SelectedRows {
+            columns: vec![ColumnSchema::new(1, "id", ColumnType::Int64, false, None)],
+            rows: vec![],
+        };
+
+        assert_eq!(
+            format_execution_output(&output),
+            "OK: selected columns=[id] rows=[]"
         );
     }
 
