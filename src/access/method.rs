@@ -1,9 +1,16 @@
 use crate::access::{AccessError, AccessResult, RecordId};
-use crate::catalog::TableId;
+use crate::catalog::{TableId, TableSchema, TableStorageDescriptor};
 
 pub type TableScan<'a> = Box<dyn Iterator<Item = AccessResult<(RecordId, Vec<u8>)>> + 'a>;
 
 pub trait AccessMethod {
+    fn create_table(&mut self, schema: &TableSchema) -> AccessResult<TableStorageDescriptor> {
+        let _ = schema;
+        Err(AccessError::TableOperationUnsupported {
+            operation: "create_table",
+        })
+    }
+
     fn insert(&mut self, record: &[u8]) -> AccessResult<RecordId>;
 
     fn read(&self, record_id: RecordId) -> AccessResult<Vec<u8>>;

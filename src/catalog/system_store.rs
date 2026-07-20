@@ -1,7 +1,7 @@
 use super::serialization::{CatalogSnapshot, deserialize_catalog, serialize_catalog};
 use crate::catalog::{
-    CatalogRepository, CatalogRepositoryResult, TableId, TableSchema, TableStorageDescriptor,
-    TableStorageRegistry,
+    CatalogError, CatalogRepository, CatalogRepositoryResult, TableId, TableSchema,
+    TableStorageDescriptor, TableStorageRegistry,
 };
 use crate::storage::StorageEngine;
 
@@ -85,6 +85,29 @@ where
             catalog.tables.push(table.clone());
         }
 
+        self.write_catalog(&catalog)
+    }
+
+    fn create_table(
+        &mut self,
+        table: &TableSchema,
+        descriptor: &TableStorageDescriptor,
+    ) -> CatalogRepositoryResult<()> {
+        let mut catalog = self.read_catalog()?;
+
+        if catalog
+            .tables
+            .iter()
+            .any(|existing| existing.table_name() == table.table_name())
+        {
+            return Err(CatalogError::DuplicateTableName {
+                table_name: table.table_name().to_owned(),
+            }
+            .into());
+        }
+
+        catalog.tables.push(table.clone());
+        catalog.storage_descriptors.push(descriptor.clone());
         self.write_catalog(&catalog)
     }
 
@@ -212,6 +235,50 @@ mod tests {
                 .find_table_by_name("missing")
                 .expect("failed to search missing table"),
             None
+        );
+    }
+
+    #[test]
+    fn creates_schema_and_descriptor_together_and_rejects_duplicate_name() {
+        let test_file = TestFile::new("creates_table_catalog_entries_together");
+        let storage = FileStorage::open(test_file.path()).expect("failed to open storage");
+        let mut store = SystemCatalogStore::open(storage).expect("failed to open system catalog");
+        let users = table(1, "users", "id");
+        let users_descriptor = descriptor(1, 10, &[]);
+
+        store
+            .create_table(&users, &users_descriptor)
+            .expect("failed to create table metadata");
+
+        assert_eq!(
+            store.load_all_tables().expect("failed to load tables"),
+            vec![users.clone()]
+        );
+        assert_eq!(
+            store
+                .load_all_storage_descriptors()
+                .expect("failed to load descriptors"),
+            vec![users_descriptor]
+        );
+
+        let duplicate = store.create_table(&table(2, "users", "user_id"), &descriptor(2, 20, &[]));
+
+        assert!(matches!(
+            duplicate,
+            Err(crate::catalog::CatalogRepositoryError::InvalidSchema(
+                CatalogError::DuplicateTableName { table_name }
+            )) if table_name == "users"
+        ));
+        assert_eq!(
+            store.load_all_tables().expect("failed to reload tables"),
+            vec![users]
+        );
+        assert_eq!(
+            store
+                .load_all_storage_descriptors()
+                .expect("failed to reload descriptors")
+                .len(),
+            1
         );
     }
 

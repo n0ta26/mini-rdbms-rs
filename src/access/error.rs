@@ -21,6 +21,10 @@ pub enum AccessError {
         table_id: TableId,
     },
 
+    DuplicateTableName {
+        table_name: String,
+    },
+
     RecordNotInTable {
         table_id: TableId,
         record_id: RecordId,
