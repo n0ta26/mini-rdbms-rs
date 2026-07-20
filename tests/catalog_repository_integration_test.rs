@@ -1,5 +1,6 @@
 use mini_rdbms_rs::catalog::{
-    CatalogRepository, ColumnSchema, ColumnType, SystemCatalogStore, TableSchema,
+    CatalogRepository, ColumnSchema, ColumnType, SystemCatalogStore, TableId, TableSchema,
+    TableStorageDescriptor, TableStorageRegistry,
 };
 use mini_rdbms_rs::storage::{FileStorage, StorageEngine};
 use mini_rdbms_rs::util::TestFile;
@@ -52,6 +53,52 @@ fn system_catalog_restores_table_schemas_after_reopen() {
             .find_table_by_name("users")
             .expect("failed to find restored schema"),
         Some(expected)
+    );
+}
+
+#[test]
+fn system_catalog_restores_updated_storage_descriptor_after_reopen() {
+    let catalog_file = TestFile::new("restores_storage_descriptor_after_reopen");
+    let mut expected = TableStorageDescriptor::new(TableId::new(10), 4);
+    expected.add_page(7);
+    expected.add_page(9);
+
+    {
+        let storage = FileStorage::open(catalog_file.path()).expect("failed to open catalog file");
+        let mut store =
+            SystemCatalogStore::open(storage).expect("failed to initialize system catalog");
+
+        store
+            .save_table(&users_schema())
+            .expect("failed to persist table schema");
+        store
+            .save_storage_descriptor(&TableStorageDescriptor::new(10, 4))
+            .expect("failed to create storage descriptor");
+        store
+            .save_storage_descriptor(&expected)
+            .expect("failed to update storage descriptor");
+    }
+
+    let storage = FileStorage::open(catalog_file.path()).expect("failed to reopen catalog file");
+    let store = SystemCatalogStore::open(storage).expect("failed to restore system catalog");
+
+    assert_eq!(
+        store
+            .load_all_storage_descriptors()
+            .expect("failed to load restored descriptors"),
+        vec![expected.clone()]
+    );
+    assert_eq!(
+        store
+            .find_storage_descriptor_by_table_id(TableId::new(10))
+            .expect("failed to find restored descriptor"),
+        Some(expected)
+    );
+    assert_eq!(
+        store
+            .find_table_by_name("users")
+            .expect("failed to find restored schema"),
+        Some(users_schema())
     );
 }
 

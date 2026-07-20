@@ -1,47 +1,72 @@
 use std::collections::HashSet;
 
 use crate::catalog::{
-    CatalogRepositoryError, CatalogRepositoryResult, ColumnSchema, ColumnType, TableSchema,
+    CatalogRepositoryError, CatalogRepositoryResult, ColumnSchema, ColumnType, TableId,
+    TableSchema, TableStorageDescriptor,
 };
 
-pub const SYSTEM_CATALOG_FORMAT_VERSION: u16 = 1;
+pub const SYSTEM_CATALOG_FORMAT_VERSION: u16 = 2;
 
 const SYSTEM_CATALOG_MAGIC: [u8; 8] = *b"MRDBCAT\0";
-const HEADER_LEN: usize = 24;
+const VERSION_1: u16 = 1;
+const VERSION_2_HEADER_LEN: usize = 28;
 
-/// Stable version 1 layout, with all integers encoded as little-endian:
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct CatalogSnapshot {
+    pub(crate) tables: Vec<TableSchema>,
+    pub(crate) storage_descriptors: Vec<TableStorageDescriptor>,
+}
+
+/// Stable version 2 layout, with all integers encoded as little-endian:
 ///
 /// ```text
-/// header: magic[8], version:u16, flags:u16, table_count:u32, payload_len:u64
-/// payload: repeated(table_record_len:u32, table_record[table_record_len])
+/// header: magic[8], version:u16, flags:u16, table_count:u32,
+///         descriptor_count:u32, payload_len:u64
+/// payload: repeated(table_record_len:u32, table_record[table_record_len]),
+///          repeated(descriptor_record_len:u32, descriptor_record[descriptor_record_len])
 /// table: table_id:u64, name:string, column_count:u32, repeated(column)
 /// column: column_id:u64, name:string, type:u8, nullable:u8, default:string?
+/// descriptor: table_id:u64, root_page_id:u64, page_count:u32, repeated(page_id:u64)
 /// string: byte_len:u32, utf8_bytes[byte_len]
 /// string?: present:u8, string when present == 1
 /// ```
-pub(crate) fn serialize_tables(tables: &[TableSchema]) -> CatalogRepositoryResult<Vec<u8>> {
-    let table_count = to_u32(tables.len(), "table count")?;
+pub(crate) fn serialize_catalog(catalog: &CatalogSnapshot) -> CatalogRepositoryResult<Vec<u8>> {
+    let table_count = to_u32(catalog.tables.len(), "table count")?;
+    let descriptor_count = to_u32(
+        catalog.storage_descriptors.len(),
+        "storage descriptor count",
+    )?;
     let mut payload = Vec::new();
 
-    for table in tables {
+    for table in &catalog.tables {
         let record = serialize_table(table)?;
         write_u32(&mut payload, to_u32(record.len(), "table record length")?);
         payload.extend_from_slice(&record);
     }
 
+    for descriptor in &catalog.storage_descriptors {
+        let record = serialize_storage_descriptor(descriptor)?;
+        write_u32(
+            &mut payload,
+            to_u32(record.len(), "storage descriptor record length")?,
+        );
+        payload.extend_from_slice(&record);
+    }
+
     let payload_len = u64::try_from(payload.len()).map_err(|_| invalid_size("catalog payload"))?;
-    let mut encoded = Vec::with_capacity(HEADER_LEN + payload.len());
+    let mut encoded = Vec::with_capacity(VERSION_2_HEADER_LEN + payload.len());
     encoded.extend_from_slice(&SYSTEM_CATALOG_MAGIC);
     write_u16(&mut encoded, SYSTEM_CATALOG_FORMAT_VERSION);
     write_u16(&mut encoded, 0);
     write_u32(&mut encoded, table_count);
+    write_u32(&mut encoded, descriptor_count);
     write_u64(&mut encoded, payload_len);
     encoded.extend_from_slice(&payload);
 
     Ok(encoded)
 }
 
-pub(crate) fn deserialize_tables(bytes: &[u8]) -> CatalogRepositoryResult<Vec<TableSchema>> {
+pub(crate) fn deserialize_catalog(bytes: &[u8]) -> CatalogRepositoryResult<CatalogSnapshot> {
     let mut decoder = Decoder::new(bytes);
     let magic = decoder.read_bytes(SYSTEM_CATALOG_MAGIC.len(), "catalog magic")?;
     if magic != SYSTEM_CATALOG_MAGIC {
@@ -49,7 +74,7 @@ pub(crate) fn deserialize_tables(bytes: &[u8]) -> CatalogRepositoryResult<Vec<Ta
     }
 
     let version = decoder.read_u16("format version")?;
-    if version != SYSTEM_CATALOG_FORMAT_VERSION {
+    if version != VERSION_1 && version != SYSTEM_CATALOG_FORMAT_VERSION {
         return Err(CatalogRepositoryError::UnsupportedFormatVersion {
             found: version,
             supported: SYSTEM_CATALOG_FORMAT_VERSION,
@@ -64,6 +89,11 @@ pub(crate) fn deserialize_tables(bytes: &[u8]) -> CatalogRepositoryResult<Vec<Ta
     }
 
     let table_count = decoder.read_u32("table count")?;
+    let descriptor_count = if version >= SYSTEM_CATALOG_FORMAT_VERSION {
+        decoder.read_u32("storage descriptor count")?
+    } else {
+        0
+    };
     let payload_len = decoder.read_u64("payload length")?;
     let payload_len = usize::try_from(payload_len)
         .map_err(|_| invalid_format("payload length does not fit this platform"))?;
@@ -89,8 +119,29 @@ pub(crate) fn deserialize_tables(bytes: &[u8]) -> CatalogRepositoryResult<Vec<Ta
         tables.push(table);
     }
 
+    let mut storage_descriptors = Vec::new();
+    let mut descriptor_table_ids = HashSet::new();
+
+    for _ in 0..descriptor_count {
+        let record_len = payload_decoder.read_u32("storage descriptor record length")? as usize;
+        let record = payload_decoder.read_bytes(record_len, "storage descriptor record")?;
+        let descriptor = deserialize_storage_descriptor(record)?;
+
+        if !descriptor_table_ids.insert(descriptor.table_id()) {
+            return Err(invalid_format(format!(
+                "duplicate storage descriptor for table id: {}",
+                descriptor.table_id().value()
+            )));
+        }
+
+        storage_descriptors.push(descriptor);
+    }
+
     payload_decoder.finish("catalog payload")?;
-    Ok(tables)
+    Ok(CatalogSnapshot {
+        tables,
+        storage_descriptors,
+    })
 }
 
 fn serialize_table(table: &TableSchema) -> CatalogRepositoryResult<Vec<u8>> {
@@ -158,6 +209,60 @@ fn deserialize_table(bytes: &[u8]) -> CatalogRepositoryResult<TableSchema> {
 
     decoder.finish("table record")?;
     TableSchema::new(table_id, table_name, columns).map_err(Into::into)
+}
+
+fn serialize_storage_descriptor(
+    descriptor: &TableStorageDescriptor,
+) -> CatalogRepositoryResult<Vec<u8>> {
+    let mut encoded = Vec::new();
+    write_u64(&mut encoded, descriptor.table_id().value());
+    write_u64(&mut encoded, descriptor.root_page_id());
+    write_u32(
+        &mut encoded,
+        to_u32(descriptor.page_ids().len(), "table page count")?,
+    );
+
+    for page_id in descriptor.page_ids() {
+        write_u64(&mut encoded, *page_id);
+    }
+
+    Ok(encoded)
+}
+
+fn deserialize_storage_descriptor(bytes: &[u8]) -> CatalogRepositoryResult<TableStorageDescriptor> {
+    let mut decoder = Decoder::new(bytes);
+    let table_id = TableId::new(decoder.read_u64("descriptor table id")?);
+    let root_page_id = decoder.read_u64("root page id")?;
+    let page_count = decoder.read_u32("table page count")?;
+    let mut page_ids = Vec::new();
+    let mut unique_page_ids = HashSet::new();
+
+    for _ in 0..page_count {
+        let page_id = decoder.read_u64("table page id")?;
+        if !unique_page_ids.insert(page_id) {
+            return Err(invalid_format(format!(
+                "duplicate page id {page_id} for table id {}",
+                table_id.value()
+            )));
+        }
+        page_ids.push(page_id);
+    }
+
+    decoder.finish("storage descriptor record")?;
+
+    if !unique_page_ids.contains(&root_page_id) {
+        return Err(invalid_format(format!(
+            "root page id {root_page_id} is not registered for table id {}",
+            table_id.value()
+        )));
+    }
+
+    let mut descriptor = TableStorageDescriptor::new(table_id, root_page_id);
+    for page_id in page_ids {
+        descriptor.add_page(page_id);
+    }
+
+    Ok(descriptor)
 }
 
 const fn encode_column_type(data_type: ColumnType) -> u8 {
@@ -282,7 +387,6 @@ impl<'a> Decoder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::TableId;
 
     fn schema_with_every_column_type() -> TableSchema {
         TableSchema::new(
@@ -310,28 +414,70 @@ mod tests {
         .expect("schema should be valid")
     }
 
+    fn catalog_with_schema_and_descriptor() -> CatalogSnapshot {
+        let mut descriptor = TableStorageDescriptor::new(42, 7);
+        descriptor.add_page(11);
+        descriptor.add_page(15);
+
+        CatalogSnapshot {
+            tables: vec![schema_with_every_column_type()],
+            storage_descriptors: vec![descriptor],
+        }
+    }
+
+    fn serialize_version_1_tables(tables: &[TableSchema]) -> CatalogRepositoryResult<Vec<u8>> {
+        let mut payload = Vec::new();
+        for table in tables {
+            let record = serialize_table(table)?;
+            write_u32(&mut payload, to_u32(record.len(), "table record length")?);
+            payload.extend_from_slice(&record);
+        }
+
+        let mut encoded = Vec::new();
+        encoded.extend_from_slice(&SYSTEM_CATALOG_MAGIC);
+        write_u16(&mut encoded, VERSION_1);
+        write_u16(&mut encoded, 0);
+        write_u32(&mut encoded, to_u32(tables.len(), "table count")?);
+        write_u64(&mut encoded, payload.len() as u64);
+        encoded.extend_from_slice(&payload);
+        Ok(encoded)
+    }
+
     #[test]
-    fn round_trips_every_schema_field() {
+    fn round_trips_every_catalog_field() {
+        let catalog = catalog_with_schema_and_descriptor();
+
+        let encoded = serialize_catalog(&catalog).expect("failed to serialize catalog");
+        let decoded = deserialize_catalog(&encoded).expect("failed to deserialize catalog");
+
+        assert_eq!(decoded, catalog);
+        assert_eq!(decoded.tables[0].table_id(), TableId::new(42));
+        assert_eq!(decoded.storage_descriptors[0].page_ids(), &[7, 11, 15]);
+    }
+
+    #[test]
+    fn reads_version_1_catalog_with_no_storage_descriptors() {
         let tables = vec![schema_with_every_column_type()];
+        let encoded = serialize_version_1_tables(&tables).expect("failed to serialize v1 catalog");
 
-        let encoded = serialize_tables(&tables).expect("failed to serialize catalog");
-        let decoded = deserialize_tables(&encoded).expect("failed to deserialize catalog");
+        let decoded = deserialize_catalog(&encoded).expect("failed to deserialize v1 catalog");
 
-        assert_eq!(decoded, tables);
-        assert_eq!(decoded[0].table_id(), TableId::new(42));
+        assert_eq!(decoded.tables, tables);
+        assert!(decoded.storage_descriptors.is_empty());
     }
 
     #[test]
     fn rejects_unsupported_format_version() {
-        let mut encoded = serialize_tables(&[]).expect("failed to serialize empty catalog");
-        encoded[8..10].copy_from_slice(&2_u16.to_le_bytes());
+        let mut encoded =
+            serialize_catalog(&CatalogSnapshot::default()).expect("failed to serialize catalog");
+        encoded[8..10].copy_from_slice(&3_u16.to_le_bytes());
 
-        let result = deserialize_tables(&encoded);
+        let result = deserialize_catalog(&encoded);
 
         assert!(matches!(
             result,
             Err(CatalogRepositoryError::UnsupportedFormatVersion {
-                found: 2,
+                found: 3,
                 supported: SYSTEM_CATALOG_FORMAT_VERSION,
             })
         ));
@@ -339,11 +485,11 @@ mod tests {
 
     #[test]
     fn rejects_truncated_catalog_payload() {
-        let mut encoded =
-            serialize_tables(&[schema_with_every_column_type()]).expect("failed to serialize");
+        let mut encoded = serialize_catalog(&catalog_with_schema_and_descriptor())
+            .expect("failed to serialize catalog");
         encoded.pop();
 
-        let result = deserialize_tables(&encoded);
+        let result = deserialize_catalog(&encoded);
 
         assert!(matches!(
             result,
