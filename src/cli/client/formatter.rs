@@ -97,6 +97,9 @@ pub fn format_executor_error(error: &ExecutorError) -> String {
         ExecutorError::DuplicateTableName { table_name } => {
             format!("Execution error: table already exists: {table_name}")
         }
+        ExecutorError::RowCodec(error) => {
+            format!("Execution error: row encoding failed: {error}")
+        }
     }
 }
 
@@ -180,6 +183,7 @@ mod tests {
     use super::*;
     use crate::catalog::TableId;
     use crate::cli::binder::BinderError;
+    use crate::storage::RowCodecError;
 
     #[test]
     fn formats_created_table_output() {
@@ -198,6 +202,17 @@ mod tests {
                 table_name: "users".to_owned()
             }),
             "Execution error: table already exists: users"
+        );
+    }
+
+    #[test]
+    fn formats_row_encoding_error() {
+        assert_eq!(
+            format_executor_error(&ExecutorError::RowCodec(RowCodecError::NotNullViolation {
+                column_index: 1,
+                column_name: "name".to_owned(),
+            })),
+            "Execution error: row encoding failed: NULL is not allowed for column 1 (name)"
         );
     }
 
